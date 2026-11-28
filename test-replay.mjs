@@ -19,7 +19,14 @@ const hourly={status:"ok",skycon:[{datetime:date,value:"CLOUDY"}],cloudrate:[{va
 weather.result.daily=daily;
 weather.result.hourly=hourly;
 
-async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false, responseText=JSON.stringify(responseJSON), failed=false, status=200, media }={}) {
+async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false, winds, responseText=JSON.stringify(responseJSON), failed=false, status=200, media }={}) {
+    const providerResponse = structuredClone(weather);
+    if (winds) {
+        providerResponse.result.realtime.wind.direction = winds.realtime;
+        providerResponse.result.hourly.wind[0].direction = winds.hourly;
+        for (const key of ["wind_08h_20h", "wind_20h_32h"])
+            providerResponse.result.daily[key] = [{avg:{direction:winds.daily,speed:2},max:{speed:4}}];
+    }
     const providers = [];
     const logs = [];
     const scope = vm.createContext({
@@ -37,15 +44,15 @@ async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false
             providers.push(u.hostname);
             assert.equal(u.hostname,'api.caiyunapp.com','mock only: no unrelated destination');
             if (failed) cb('synthetic network error');
-            else cb(null,{status:200,headers:{'Content-Type':'application/json'}},JSON.stringify(weather));
+            else cb(null,{status:200,headers:{'Content-Type':'application/json'}},JSON.stringify(providerResponse));
         }},
     });
     const setup = binary ? (broken ? '$response.body = Uint8Array.of(1,2,3).buffer;\n' : `{
         const b = new Builder(4096);
-        const h = Ae.Codec.encode("HourlyForecastData", b, {hours:[{forecastStart:${epoch},temperature:21,conditionCode:["CLOUDY"],precipitationAmount:{expected:2.5,minimum:2,maximum:3}}]});
-        const d = Ae.Codec.encode("DailyForecastData", b, {days:[{forecastStart:${epoch},temperatureMax:29,conditionCode:["CLOUDY"]}]});
+        const h = Ae.Codec.encode("HourlyForecastData", b, {hours:[{forecastStart:${epoch},temperature:21,windDirection:120,conditionCode:["CLOUDY"],precipitationAmount:{expected:2.5,minimum:2,maximum:3}}]});
+        const d = Ae.Codec.encode("DailyForecastData", b, {days:[{forecastStart:${epoch},temperatureMax:29,daytimeForecast:{windDirection:100},conditionCode:["CLOUDY"]}]});
         const a = Ae.Codec.encode("AirQuality", b, { index: 31, pollutants:[] });
-        const c = Ae.Codec.encode("CurrentWeatherData", b, { temperature:20, conditionCode:["CLOUDY"] });
+        const c = Ae.Codec.encode("CurrentWeatherData", b, { temperature:20, windDirection:140, conditionCode:["CLOUDY"] });
         Ae.Weather.startWeather(b);
         Ae.Weather.addAirQuality(b,a);
         Ae.Weather.addForecastDaily(b,d);
@@ -59,6 +66,8 @@ async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false
         const root = Ae.Weather.getRootAsWeather(new ByteBuffer(new Uint8Array(bytes)));
         const wk3=Ae.Codec.decode("Weather",root);
         return { temperature:wk3.currentWeather?.temperature, airQuality:wk3.airQuality?.index,
+            windNow:wk3.currentWeather?.windDirection, windHourly:wk3.forecastHourly?.hours?.[0]?.windDirection,
+            windDaily:wk3.forecastDaily?.days?.[0]?.daytimeForecast?.windDirection,
             condition:wk3.currentWeather?.conditionCode?.[0], daily:wk3.forecastDaily?.days?.[0]?.temperatureMax,
             hourly:wk3.forecastHourly?.hours?.[0]?.temperature, hourlyRain:wk3.forecastHourly?.hours?.[0]?.precipitationAmount?.expected };
     };\n`;
@@ -114,6 +123,31 @@ test('binary daily/hourly temperatures are replaced but an incompatible hourly p
     assert.equal(p.temperature,20);
     assert.equal(p.airQuality,31);
     assert.equal(providers.length,2);
+});
+test('fractional Caiyun wind angles do not reject the three binary WK3 datasets',async()=>{
+    const requestUrl=url.replace('currentWeather,airQuality,weatherAlerts','currentWeather,forecastDaily,forecastHourly,airQuality');
+    const {result,logs,scope}=await run({binary:true,requestUrl,winds:{realtime:82.6,hourly:40.2,daily:12.7}});
+    assert.ok(result.body,JSON.stringify(logs));
+    const p=scope.readWK3(result.body);
+    assert.equal(p.temperature,27);
+    assert.equal(p.daily,32);
+    assert.equal(p.hourly,25);
+    assert.equal(p.windNow,83);
+    assert.equal(p.windHourly,40);
+    assert.equal(p.windDaily,13);
+    assert.equal(p.airQuality,31);
+});
+test('wind angles outside their semantic range preserve Apple values',async()=>{
+    const requestUrl=url.replace('currentWeather,airQuality,weatherAlerts','currentWeather,forecastDaily,forecastHourly');
+    const {result,logs,scope}=await run({binary:true,requestUrl,winds:{realtime:-2,hourly:65536,daily:361}});
+    assert.ok(result.body,JSON.stringify(logs));
+    const p=scope.readWK3(result.body);
+    assert.equal(p.temperature,27);
+    assert.equal(p.daily,32);
+    assert.equal(p.hourly,25);
+    assert.equal(p.windNow,140);
+    assert.equal(p.windHourly,120);
+    assert.equal(p.windDaily,100);
 });
 for (const [title,input,providerCount] of [
     ['v2', {requestUrl:url.replace('/v3/','/v2/')},0],

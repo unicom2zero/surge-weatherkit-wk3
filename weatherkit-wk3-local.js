@@ -12341,6 +12341,10 @@ function normalizeLocalWK3(product, value, original) {
                         .map(item => [item.forecastStart, item]));
                     result[field.name] = v.map(item => walk(field.type, item, byStart.get(item?.forecastStart)));
                 }
+            } else if (field.type === "ushort" && field.name === "windDirection") {
+                // Caiyun direction can be fractional; WK3 stores whole degrees.
+                result[field.name] = Number.isFinite(v) && v >= 0 && v <= 360
+                    ? Math.round(v) : old;
             } else if (types[field.type]) {
                 // Incompatible provider scalars are not enough to reconstruct a WK3 nested table.
                 result[field.name] = walk(field.type, v, old);
