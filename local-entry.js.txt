@@ -1,0 +1,76 @@
+/***************** Local WK3 entry (November 2026) *****************/
+// Some distilled provider objects still use the WK2 scalar shape.
+function normalizeLocalWK3(product, value, original) {
+    const types = Ae.Schema.tables;
+    const walk = (type, row, prior) => {
+        if (!row || typeof row !== "object" || Array.isArray(row)) return prior;
+        const result = { ...row };
+        for (const field of types[type] || []) {
+            const v = row[field.name];
+            const old = prior?.[field.name];
+            if (v == null) continue;
+            if (field.vector) {
+                if (field.name === "conditionCode" && typeof v === "string") result[field.name] = [v];
+                else if (!Array.isArray(v)) result[field.name] = old;
+                else if (types[field.type]) {
+                    const byStart = new Map((Array.isArray(old) ? old : [])
+                        .filter(item => typeof item?.forecastStart === "number")
+                        .map(item => [item.forecastStart, item]));
+                    result[field.name] = v.map(item => walk(field.type, item, byStart.get(item?.forecastStart)));
+                }
+            } else if (types[field.type]) {
+                // Incompatible provider scalars are not enough to reconstruct a WK3 nested table.
+                result[field.name] = walk(field.type, v, old);
+            }
+        }
+        return result;
+    };
+    return walk(types.Weather.find(field => field.name === product)?.type, value, original);
+}
+
+(async () => {
+    const req = $request;
+    const original = $response;
+    const url = new URL(req.url);
+    if (url.protocol !== "https:" || url.hostname !== "weatherkit.apple.com" ||
+        !url.pathname.startsWith("/api/v3/weather/") || Number(original.status) !== 200) return {};
+    const country = url.searchParams.get("country")?.toUpperCase() ||
+        url.pathname.split("/")[4]?.split("-").at(-1)?.toUpperCase();
+    if (country !== "CN") return {};
+    const headers = { ...original.headers };
+    const media = Object.entries(headers)
+        .find(([key]) => key.toLowerCase() === "content-type")?.[1]
+        ?.split(";")[0].trim().toLowerCase();
+    if (!["application/vnd.apple.flatbuffer", "application/json", "text/json"].includes(media)) return {};
+    const wasBinary = media === "application/vnd.apple.flatbuffer";
+    const raw = original.bodyBytes ?? original.body;
+    const isBytes = raw instanceof ArrayBuffer || ArrayBuffer.isView(raw);
+    const bytes = isBytes
+        ? (ArrayBuffer.isView(raw) ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength) : new Uint8Array(raw))
+        : undefined;
+    if (wasBinary && !bytes?.length) return {};
+    if (!wasBinary && bytes?.byteLength > 4 * 1024 * 1024) return {};
+    const before = wasBinary ? bytes : bytes ? new TextDecoder("utf-8", { fatal: true }).decode(bytes) : raw;
+    const candidate = { ...original, headers, body: before, bodyBytes: undefined };
+    const sameBody = (left, right) => {
+        if (left === right) return true;
+        if (typeof left === "string" || typeof right === "string" || !left || !right) return false;
+        const a = ArrayBuffer.isView(left) ? new Uint8Array(left.buffer, left.byteOffset, left.byteLength) : new Uint8Array(left);
+        const b = ArrayBuffer.isView(right) ? new Uint8Array(right.buffer, right.byteOffset, right.byteLength) : new Uint8Array(right);
+        return a.length === b.length && a.every((value, i) => value === b[i]);
+    };
+    const output = await Response(req, candidate);
+    const result = output.body;
+    if (result == null || sameBody(result, before)) return {};
+    if (wasBinary ? !(result instanceof ArrayBuffer || ArrayBuffer.isView(result)) : typeof result !== "string") return {};
+    const correctedHeaders = { ...output.headers };
+    for (const name of Object.keys(correctedHeaders)) {
+        if (/^(content-length|content-encoding|etag|content-md5|digest|content-digest|cache-control)$/i.test(name)) delete correctedHeaders[name];
+    }
+    correctedHeaders["Cache-Control"] = "no-store";
+    const responseBody = ArrayBuffer.isView(result)
+        ? new Uint8Array(result.buffer, result.byteOffset, result.byteLength)
+        : result instanceof ArrayBuffer ? new Uint8Array(result) : result;
+    console.log("[iRingo WK3 Local] response rewritten");
+    return { headers: correctedHeaders, body: responseBody };
+})().then(result => $done(result), () => $done({}));
