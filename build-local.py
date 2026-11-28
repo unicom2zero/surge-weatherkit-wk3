@@ -58,8 +58,15 @@ def patch_minutely(match):
                                 !Array.isArray(minutely.precipitation_2h) || minutely.precipitation_2h.length > 120 ||
                                 !minutely.precipitation_2h.every(v => Number.isFinite(v) && v >= 0) ||
                                 !Array.isArray(minutely.probability) || minutely.probability.length < 3 ||
-                                !minutely.probability.every(v => Number.isFinite(v) && v >= 0 && v <= 1)) return;
+                                !minutely.probability.every(v => Number.isFinite(v) && v >= 0 && v <= 100)) return;
                             const metadata = {""", 1)
+        method = method.replace(
+            b'body.result.minutely.probability = body.result.minutely.probability.map(probability => Math.round(probability * 100));',
+            b"""// The documented ratio and the served integer-percent formats both exist.
+                            const scale = minutely.probability.some(v => v > 1) ? 1 : 100;
+                            minutely.probability = minutely.probability.map(v => Math.round(v * scale));
+                            const description = await localCaiyunMinuteDescription(this, minutely);""", 1)
+        method = method.replace(b'body?.result?.minutely?.description, "mmph"', b'description, "mmph"', 1)
     else:
         method = method.replace(b'const reportedTime =', b"""if (typeof body.updateTime !== "string" || typeof body.summary !== "string" ||
                         !Array.isArray(body.minutely) || body.minutely.length > 25 ||

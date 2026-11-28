@@ -2,6 +2,10 @@
 
 [Surge 模块长期更新地址](https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/wk3-us-aqi/WeatherKit-WK3-local.sgmodule) · [旧版回滚](https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/6e0f42ad17e72833b2373ee64c5a6682271b5d37/WeatherKit-WK3-local.sgmodule)
 
+## 1.1.1：兼容分钟降水实测数据
+
+- 同时接受彩云分钟概率的 0–1 和 0–100 两种格式。对于仅说「有降水」且开头连续有降水的数据，只有彩云同地点的新鲜实况确认雨或雪，才补上降水类型；不抬高雨量。核对日志增加摘要类型。
+
 ## 1.1.0：分钟级降水
 
 - 保留美标 AQI、实况、逐小时和逐日预报与核对日志。没有修改天气预警、地图图层或 v2 天气。

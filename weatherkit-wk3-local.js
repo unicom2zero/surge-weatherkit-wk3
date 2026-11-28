@@ -5831,7 +5831,7 @@ class ColorfulClouds {
                                 !Array.isArray(minutely.precipitation_2h) || minutely.precipitation_2h.length > 120 ||
                                 !minutely.precipitation_2h.every(v => Number.isFinite(v) && v >= 0) ||
                                 !Array.isArray(minutely.probability) || minutely.probability.length < 3 ||
-                                !minutely.probability.every(v => Number.isFinite(v) && v >= 0 && v <= 1)) return;
+                                !minutely.probability.every(v => Number.isFinite(v) && v >= 0 && v <= 100)) return;
                             const metadata = {
                                 attributionUrl: "https://www.caiyunapp.com/h5",
                                 expireTime: timeStamp + ForecastNextHour.ExpirationInterval,
@@ -5845,7 +5845,10 @@ class ColorfulClouds {
                                 temporarilyUnavailable: false,
                                 sourceType: "MODELED",
                             };
-                            body.result.minutely.probability = body.result.minutely.probability.map(probability => Math.round(probability * 100));
+                            // The documented ratio and the served integer-percent formats both exist.
+                            const scale = minutely.probability.some(v => v > 1) ? 1 : 100;
+                            minutely.probability = minutely.probability.map(v => Math.round(v * scale));
+                            const description = await localCaiyunMinuteDescription(this, minutely);
                             let minuteStemp = new Date(body?.server_time * 1000).setSeconds(0, 0);
                             minuteStemp = minuteStemp.valueOf() / 1000 - 60;
                             forecastNextHour = {
@@ -5870,7 +5873,7 @@ class ColorfulClouds {
                             };
                             forecastNextHour.minutes.length = Math.min(85, forecastNextHour.minutes.length);
                             forecastNextHour.forecastEnd = minuteStemp + 60 * forecastNextHour.minutes.length;
-                            forecastNextHour.minutes = ForecastNextHour.Minute(forecastNextHour.minutes, body?.result?.minutely?.description, "mmph");
+                            forecastNextHour.minutes = ForecastNextHour.Minute(forecastNextHour.minutes, description, "mmph");
                             forecastNextHour.summary = ForecastNextHour.Summary(forecastNextHour.minutes, this.version);
                             forecastNextHour.condition = ForecastNextHour.Condition(forecastNextHour.summary);
                             break;
@@ -12403,11 +12406,36 @@ function localMinuteOptions(args) {
     return {provider, host, key};
 }
 
-async function fetchLocalMinutes(request) {
-    const response = await fetch({ ...request, timeout: 3, redirection: false });
+async function fetchLocalMinutes(request, timeout = 3) {
+    const response = await fetch({ ...request, timeout, redirection: false });
     if (Number(response?.statusCode ?? response?.status) !== 200 ||
         typeof response.body !== "string" || response.body.length > 512 * 1024) return {};
     return JSON.parse(response.body);
+}
+
+// Some live Caiyun descriptions say only "有降水". Do not guess the phase
+// from temperature or turn dry data into rain. Consult the same provider's
+// fresh, same-point observation only if wet minutes are continuous into now.
+async function localCaiyunMinuteDescription(provider, minutely) {
+    const description = minutely.description;
+    const series = minutely.precipitation_2h;
+    if (ForecastNextHour.PrecipitationType(description.toLowerCase()) !== "CLEAR" ||
+        !/(?:有降水|precipitation)/i.test(description) || /无降水|no precipitation/i.test(description) ||
+        series.length < 5 || !series.slice(0, 5).every(value => value > 0)) return description;
+    try {
+        const obs = await fetchLocalMinutes({
+            url: `${provider.endpoint}/realtime?unit=metric:v2&lang=${provider.language}`,
+            headers: provider.headers,
+        }, 2);
+        const row = obs?.result?.realtime;
+        const now = Math.floor(Date.now() / 1000);
+        if (obs?.status !== "ok" || row?.status !== "ok" ||
+            !Number.isSafeInteger(obs.server_time) || Math.abs(obs.server_time - now) > 300 ||
+            !(row.precipitation?.local?.intensity > 0)) return description;
+        if (/^(?:LIGHT|MODERATE|HEAVY|STORM)_RAIN$/.test(row.skycon)) return "雨";
+        if (/^(?:LIGHT|MODERATE|HEAVY|STORM)_SNOW$/.test(row.skycon)) return "雪";
+    } catch { /* Keep original description when type cannot be confirmed. */ }
+    return description;
 }
 
 // Use NSRingo's native mapping, summaries, condition tokens, and version-specific codec.
@@ -12475,9 +12503,11 @@ function localWK3Diagnostic(before, after, binary, url) {
         }
         if (k === localMinuteProduct) {
             const rows = Array.isArray(b?.minutes) ? b.minutes : [];
-            const now = Date.now() / 1000;
-            const wet = rows.filter(row => row.startTime >= now - 60 && row.startTime < now + 3600 && row.precipitationIntensity > 0).length;
-            return rows.length+" 条; 未来一小时 "+wet+" 条有降水";
+            const now = Math.floor(Date.now() / 60000) * 60;
+            const wet = rows.filter(row => row.startTime >= now && row.startTime < now + 3600 && row.precipitationIntensity > 0).length;
+            const uniq = new Set((Array.isArray(b?.summary) ? b.summary : []).flatMap(row => row.condition).filter(x=>typeof x==="string"));
+            const type = [...uniq].filter(x=>/^(CLEAR|RAIN|SNOW|SLEET|HAIL)$/.test(x)).join("/") || "未识别";
+            return rows.length+" 条; 未来一小时 "+wet+" 条有降水; 摘要="+type;
         }
         const list = k === "forecastHourly" ? "hours" : "days";
         const map = new Map((a?.[list] ?? []).filter(row=>row?.forecastStart != null).map(row=>[row.forecastStart,row]));

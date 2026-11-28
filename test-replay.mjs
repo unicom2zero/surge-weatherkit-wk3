@@ -8,7 +8,7 @@ const moduleText = readFileSync(new URL('./WeatherKit-WK3-local.sgmodule', impor
 const rule = moduleText.split('\n').find(line => line.startsWith('iRingo-WK3-Local = '));
 const matcher = new RegExp(rule.match(/pattern=([^,]+)/)[1]);
 const defaults = Object.fromEntries(moduleText.match(/^#!arguments=(.+)$/m)[1].split(',').map(item=>item.split(':')));
-assert.equal(moduleText.match(/^#!version=(.+)$/m)[1], '1.1.0');
+assert.equal(moduleText.match(/^#!version=(.+)$/m)[1], '1.1.1');
 const argsFor = (name, settings) => moduleText.split('\n').find(line=>line.startsWith(name+' = '))
     .match(/argument="([^"]+)"/)[1].replace(/\{\{\{(\w+)\}\}\}/g, (_, k) => ({...defaults,...settings})[k]);
 const args = argsFor('iRingo-WK3-Local');
@@ -24,7 +24,7 @@ weather.result.realtime.air_quality = {obs_time:date, description:{usa:"Moderate
 weather.result.daily=daily;
 weather.result.hourly=hourly;
 
-async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false, winds, missingUSAQI=false, responseText=JSON.stringify(responseJSON), failed=false, status=200, media, minutely, qFixture, settings, providerStatus=200, providerMalicious=false, nativeMinute=false }={}) {
+async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false, winds, missingUSAQI=false, responseText=JSON.stringify(responseJSON), failed=false, status=200, media, minutely, qFixture, settings, providerStatus=200, providerMalicious=false, nativeMinute=false, observedType, observedOffset=0 }={}) {
     const providerResponse = structuredClone(weather);
     if (missingUSAQI) delete providerResponse.result.realtime.air_quality.aqi.usa;
     if (winds) {
@@ -42,6 +42,11 @@ async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false
             status:'ok', description:'未来一小时有雨', probability:[.8,.8,.8,.8],
             precipitation_2h:Array.from({length:120},(_,i)=>i>=8 && i<=39 ? 3 : 0), ...minutely,
         };
+    }
+    if (observedType) {
+        providerResponse.server_time = stamp + observedOffset;
+        providerResponse.result.realtime.skycon = observedType;
+        providerResponse.result.realtime.precipitation.local.intensity = 0.39;
     }
     const providers = [];
     const logs = [];
@@ -62,7 +67,9 @@ async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false
             assert.ok(['api.caiyunapp.com','demo.xy.qweatherapi.com'].includes(u.hostname),'mock only: no unrelated destination');
             if (failed) cb('synthetic network error');
             else {
-                const body = u.hostname.endsWith('qweatherapi.com') ? qFixture(stamp) : providerResponse;
+                if (u.pathname.endsWith("/realtime") && observedType) providerResponse.server_time = stamp + observedOffset;
+            else if (minutely) providerResponse.server_time = stamp + (minutely.offset ?? 0);
+            const body = u.hostname.endsWith('qweatherapi.com') ? qFixture(stamp) : providerResponse;
                 if (u.pathname.endsWith('/minutely') || u.hostname.endsWith('qweatherapi.com')) {
                     assert.equal(request.timeout,3);
                     assert.equal(request["auto-redirect"],false);
@@ -340,7 +347,7 @@ for(const [label,input] of [
     ['provider future',{minutely:{offset:3600}}],
     ['provider negative rain',{minutely:{precipitation_2h:Array(120).fill(-1)}}],
     ['provider short forecast',{minutely:{precipitation_2h:Array(12).fill(0)}}],
-    ['provider invalid probability',{minutely:{probability:[0,.4,2,0]}}],
+    ['provider invalid probability',{minutely:{probability:[0,.4,101,0]}}],
 ]) test('no minute write: '+label, async()=>{
     const {result, logs,paths}=await run({requestUrl:minuteURL,minutely:{},...input});
     if (label === 'not requested') assert.equal(JSON.parse(result.body).forecastNextHour,undefined);
@@ -365,4 +372,39 @@ test('QWeather: valid 5-minute rain buckets map to WK3 minute rows via upstream'
     assert.equal(p.forecastStart,p.minutes[0].startTime);
     assert.ok(p.summary.some(r=>r.condition.includes('RAIN')));
     assert.equal(paths[0].searchParams.get('location'), '120.00,30.00');
+});
+
+const liveGeneric = {
+    description:'未来2小时有降水', probability:[30,30,30,30],
+    precipitation_2h:Array.from({length:120},(_,i)=>i<68?0.3914:0),
+};
+test('served Caiyun whole percentages and generic description use confirmed rain without changing intensity',async()=>{
+    const {result,paths,scope,logs}=await run({requestUrl:minuteURL,binary:true,minutely:liveGeneric,observedType:'LIGHT_RAIN'});
+    assert.ok(result.body);
+    const p=scope.readWK3(result.body).minute;
+    assert.equal(p.minutes[5].precipitationChance,30);
+    assert.ok(Math.abs(p.minutes[5].precipitationIntensity-0.3914)<0.00001);
+    assert.ok(p.summary.some(x=>x.condition.includes('RAIN')));
+    assert.equal(paths.length,2);
+    assert.match(logs.flat().find(l=>String(l).includes('[WK3 核对]')),/摘要=RAIN/);
+});
+test('generic nowcast only uses observed snow, never conflates it with rain',async()=>{
+    const {result}=await run({requestUrl:minuteURL,minutely:liveGeneric,observedType:'LIGHT_SNOW'});
+    const p=JSON.parse(result.body).forecastNextHour;
+    assert.ok(p.summary.some(x=>x.condition==='SNOW'));
+});
+test('no confirmed observed phase does not invent rain',async()=>{
+    const {result,paths}=await run({requestUrl:minuteURL,minutely:liveGeneric,observedType:'WIND'});
+    assert.deepEqual(Object.keys(result),[]);
+    assert.equal(paths.length,2);
+});
+test('type probe is not used when first minutes are dry',async()=>{
+    const {result,paths}=await run({requestUrl:minuteURL,minutely:{...liveGeneric,precipitation_2h:[0,0,0,0,0,...Array(115).fill(0.3914)]},observedType:'LIGHT_RAIN'});
+    assert.deepEqual(Object.keys(result),[]);
+    assert.equal(paths.length,1);
+});
+test('type probe rejects older observation, without guessing a phase',async()=>{
+    // Independently simulate old realtime without making the minute response itself stale.
+    const {result}=await run({requestUrl:minuteURL,minutely:liveGeneric,observedType:'LIGHT_RAIN',observedOffset:-360});
+    assert.deepEqual(Object.keys(result),[]);
 });
