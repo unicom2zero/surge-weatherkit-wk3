@@ -29,6 +29,48 @@ json_guard = b"if (result?.metadata && result.metadata.temporarilyUnavailable !=
 if body.count(json_guard) != 1:
     raise SystemExit("Unexpected WK3 JSON write-back")
 body = body.replace(json_guard, b'if (result?.metadata && result.metadata.temporarilyUnavailable !== true && (name !== "airQuality" || JSON.stringify(result) !== JSON.stringify(original))) {')
+# WK3 backfill uses the same upstream provider and codec, with bounded inputs.
+for old, new in [
+    (b'await replaceWeather("forecastNextHour", product => InjectForecastNextHour(product, Settings, enviroments));',
+     b'await replaceWeather("forecastNextHour", product => injectLocalNextHour(product, Settings, enviroments, providerParameters));'),
+    (b'await replaceWeather("forecastNextHour", InjectForecastNextHour);',
+     b'await replaceWeather("forecastNextHour", product => injectLocalNextHour(product, Settings, enviroments, providerParameters));'),
+    (b'(name !== "airQuality" || JSON.stringify(result) !== JSON.stringify(original))',
+     b'(!["airQuality", "forecastNextHour"].includes(name) || JSON.stringify(result) !== JSON.stringify(original))'),
+]:
+    if body.count(old) != 1:
+        raise SystemExit("Unexpected next-hour dispatch")
+    body = body.replace(old, new)
+
+import re
+def patch_minutely(match):
+    method = match.group()
+    old_fetch = b'await fetch(request).then(response => JSON.parse(response?.body ?? "{}"))'
+    if method.count(old_fetch) != 1:
+        raise SystemExit("Unexpected minute provider fetch")
+    method = method.replace(old_fetch, b'await fetchLocalMinutes(request)')
+    method = method.replace(b'Console.error(`Minutely: ${error}`);', b'Console.warn("Minutely", "Data unavailable");')
+    method = method.replace(b'const timeStamp = (Date.now() / 1000) | 0;', b'const timeStamp = Math.floor(Date.now() / 1000);')
+    if b'precipitation_2h' in method:
+        before = b'const metadata = {'
+        method = method.replace(before, b"""const minutely = body.result.minutely;
+                            if (!Number.isSafeInteger(body.server_time) || typeof minutely.description !== "string" ||
+                                !Array.isArray(minutely.precipitation_2h) || minutely.precipitation_2h.length > 120 ||
+                                !minutely.precipitation_2h.every(v => Number.isFinite(v) && v >= 0) ||
+                                !Array.isArray(minutely.probability) || minutely.probability.length < 3 ||
+                                !minutely.probability.every(v => Number.isFinite(v) && v >= 0 && v <= 1)) return;
+                            const metadata = {""", 1)
+    else:
+        method = method.replace(b'const reportedTime =', b"""if (typeof body.updateTime !== "string" || typeof body.summary !== "string" ||
+                        !Array.isArray(body.minutely) || body.minutely.length > 25 ||
+                        !body.minutely.every(row => /^\\d+(?:\\.\\d+)?$/.test(String(row?.precip)) &&
+                            typeof row?.fxTime === "string" && Number.isFinite(Date.parse(row.fxTime)))) return;
+                    const reportedTime =""", 1)
+        method = method.replace(b'location=${this.longitude},${this.latitude}`', b'location=${this.longitude},${this.latitude}&lang=${this.language}`')
+    return method
+body, minutely_count = re.subn(rb"    async Minutely\(\) \{.*?^    \}", patch_minutely, body, flags=re.M | re.S)
+if minutely_count != 2:
+    raise SystemExit("Expected exactly two provider adapters")
 (HERE / "weatherkit-wk3-local.js").write_bytes(
     body + (HERE / "local-entry.js.txt").read_bytes()
 )

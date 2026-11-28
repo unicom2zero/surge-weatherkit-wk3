@@ -5820,12 +5820,18 @@ class ColorfulClouds {
         };
         let forecastNextHour;
         try {
-            const body = await fetch(request).then(response => JSON.parse(response?.body ?? "{}"));
+            const body = await fetchLocalMinutes(request);
             switch (body?.status) {
                 case "ok":
                     switch (body?.result?.minutely?.status) {
                         case "ok": {
-                            const timeStamp = (Date.now() / 1000) | 0;
+                            const timeStamp = Math.floor(Date.now() / 1000);
+                            const minutely = body.result.minutely;
+                            if (!Number.isSafeInteger(body.server_time) || typeof minutely.description !== "string" ||
+                                !Array.isArray(minutely.precipitation_2h) || minutely.precipitation_2h.length > 120 ||
+                                !minutely.precipitation_2h.every(v => Number.isFinite(v) && v >= 0) ||
+                                !Array.isArray(minutely.probability) || minutely.probability.length < 3 ||
+                                !minutely.probability.every(v => Number.isFinite(v) && v >= 0 && v <= 1)) return;
                             const metadata = {
                                 attributionUrl: "https://www.caiyunapp.com/h5",
                                 expireTime: timeStamp + ForecastNextHour.ExpirationInterval,
@@ -5881,7 +5887,7 @@ class ColorfulClouds {
                     throw Error(JSON.stringify(body ?? {}));
             }
         } catch (error) {
-            Console.error(`Minutely: ${error}`);
+            Console.warn("Minutely", "Data unavailable");
         } finally {
             //Console.debug(`forecastNextHour: ${JSON.stringify(forecastNextHour, null, 2)}`);
             Console.info("✅ Minutely");
@@ -7503,15 +7509,19 @@ class QWeather {
         }
 
         const request = {
-            url: `${this.endpoint}/v7/minutely/5m?location=${this.longitude},${this.latitude}`,
+            url: `${this.endpoint}/v7/minutely/5m?location=${this.longitude},${this.latitude}&lang=${this.language}`,
             headers: this.headers,
         };
         let forecastNextHour;
         try {
-            const body = await fetch(request).then(response => JSON.parse(response?.body ?? "{}"));
+            const body = await fetchLocalMinutes(request);
             switch (body?.code) {
                 case "200": {
-                    const timeStamp = (Date.now() / 1000) | 0;
+                    const timeStamp = Math.floor(Date.now() / 1000);
+                    if (typeof body.updateTime !== "string" || typeof body.summary !== "string" ||
+                        !Array.isArray(body.minutely) || body.minutely.length > 25 ||
+                        !body.minutely.every(row => /^\d+(?:\.\d+)?$/.test(String(row?.precip)) &&
+                            typeof row?.fxTime === "string" && Number.isFinite(Date.parse(row.fxTime)))) return;
                     const reportedTime = Math.trunc(new Date(body?.updateTime).getTime() / 1000);
                     let minuteStemp = new Date(body?.updateTime).setSeconds(0, 0);
                     minuteStemp = minuteStemp.valueOf() / 1000;
@@ -7569,7 +7579,7 @@ class QWeather {
                     throw Error(body?.code);
             }
         } catch (error) {
-            Console.error(`Minutely: ${error}`);
+            Console.warn("Minutely", "Data unavailable");
         } finally {
             //Console.debug(`forecastNextHour: ${JSON.stringify(forecastNextHour, null, 2)}`);
             Console.info("✅ Minutely");
@@ -11523,7 +11533,7 @@ async function Response($request, $response) {
                                         const original = body[name];
                                         try {
                                             const result = await inject(original === undefined ? undefined : JSON.parse(JSON.stringify(original)));
-                                            if (result?.metadata && result.metadata.temporarilyUnavailable !== true && (name !== "airQuality" || JSON.stringify(result) !== JSON.stringify(original))) {
+                                            if (result?.metadata && result.metadata.temporarilyUnavailable !== true && (!["airQuality", "forecastNextHour"].includes(name) || JSON.stringify(result) !== JSON.stringify(original))) {
                                                 body[name] = result;
                                                 changed = true;
                                             }
@@ -11548,7 +11558,7 @@ async function Response($request, $response) {
                                                     await replaceWeather("forecastHourly", product => InjectForecastHourly(product, Settings, enviroments));
                                                     break;
                                                 case "forecastNextHour":
-                                                    await replaceWeather("forecastNextHour", product => InjectForecastNextHour(product, Settings, enviroments));
+                                                    await replaceWeather("forecastNextHour", product => injectLocalNextHour(product, Settings, enviroments, providerParameters));
                                                     break;
                                                 case "weatherAlerts":
                                                     await replaceWeather("weatherAlerts", product => InjectWeatherAlerts(product, Settings, enviroments));
@@ -11754,7 +11764,7 @@ async function Response($request, $response) {
                                                         matchEnum.conditionType();
                                                         matchEnum.forecastToken();
                                                     }
-                                                    await replaceWeather("forecastNextHour", InjectForecastNextHour);
+                                                    await replaceWeather("forecastNextHour", product => injectLocalNextHour(product, Settings, enviroments, providerParameters));
                                                     break;
                                                 }
                                                 case "weatherAlerts": {
@@ -12381,9 +12391,61 @@ async function injectLocalUSAQI(original, env, binary = false) {
     };
 }
 
+const localMinuteProduct = "forecastNextHour";
+
+function localMinuteOptions(args) {
+    const provider = args?.Provider ?? "ColorfulClouds";
+    if (provider === "ColorfulClouds") return {provider};
+    if (provider !== "QWeather") return undefined;
+    const host = String(args?.QWeatherHost ?? "").trim().toLowerCase();
+    const key = String(args?.QWeatherKey ?? "").trim();
+    if (!/^(?:[a-z0-9-]+\.)+qweatherapi\.com$/.test(host) || !/^[a-zA-Z0-9_-]{8,128}$/.test(key)) return undefined;
+    return {provider, host, key};
+}
+
+async function fetchLocalMinutes(request) {
+    const response = await fetch({ ...request, timeout: 3, redirection: false });
+    if (Number(response?.statusCode ?? response?.status) !== 200 ||
+        typeof response.body !== "string" || response.body.length > 512 * 1024) return {};
+    return JSON.parse(response.body);
+}
+
+// Use NSRingo's native mapping, summaries, condition tokens, and version-specific codec.
+// Backfill only: a valid Apple minute forecast always wins.
+async function injectLocalNextHour(original, settings, env, params) {
+    if (original && original.metadata?.temporarilyUnavailable !== true) return original;
+    const options = localMinuteOptions(settings?.NextHour);
+    if (!options) return original;
+    const replacement = options.provider === "QWeather"
+        ? await new QWeather({
+            ...params, latitude: Number(params.latitude).toFixed(2),
+            longitude: Number(params.longitude).toFixed(2),
+        }, options.key, options.host).Minutely()
+        : await env.colorfulClouds.Minutely();
+    const series = replacement?.minutes;
+    if (!replacement?.metadata || !Array.isArray(series) || series.length < 60 || series.length > 85 ||
+        !Array.isArray(replacement.condition) || !Array.isArray(replacement.summary) ||
+        !replacement.condition.length || !replacement.summary.length) return original;
+    const now = Math.floor(Date.now() / 1000);
+    const reported = replacement.metadata.reportedTime;
+    const start = series[0]?.startTime;
+    const end = start + 60 * series.length;
+    if (!Number.isSafeInteger(reported) || reported < now - 15 * 60 || reported > now + 5 * 60 ||
+        !Number.isSafeInteger(start) || start > now + 5 * 60 || end < now + 55 * 60 ||
+        !series.every((minute, i) => minute?.startTime === start + 60 * i &&
+            Number.isFinite(minute.precipitationIntensity) && minute.precipitationIntensity >= 0 &&
+            Number.isFinite(minute.perceivedPrecipitationIntensity) && minute.perceivedPrecipitationIntensity >= 0 &&
+            Number.isInteger(minute.precipitationChance) && minute.precipitationChance >= 0 &&
+            minute.precipitationChance <= 100)) return original;
+    // WK3 expects numeric metadata. QWeather coordinates originate as path strings.
+    const metadata = { ...replacement.metadata,
+        latitude: Number(params.latitude), longitude: Number(params.longitude) };
+    return { ...replacement, metadata, forecastStart: start, forecastEnd: end };
+}
+
 function localWK3Diagnostic(before, after, binary, url) {
-    const supported = ["currentWeather", "forecastHourly", "forecastDaily", "airQuality"];
-    const labels = { currentWeather:"实况", forecastHourly:"逐小时", forecastDaily:"逐日", airQuality:"AQI" };
+    const supported = ["currentWeather", "forecastHourly", "forecastDaily", "airQuality", localMinuteProduct];
+    const labels = { currentWeather:"实况", forecastHourly:"逐小时", forecastDaily:"逐日", airQuality:"AQI", forecastNextHour:"分钟降水" };
     const wanted = new Set(url.searchParams.get("dataSets")?.split(",") ?? []);
     const names = supported.filter(name => wanted.has(name));
     if (!names.length) return;
@@ -12398,6 +12460,7 @@ function localWK3Diagnostic(before, after, binary, url) {
         const n = p?.metadata?.providerName;
         if (typeof n !== "string") return "未标注";
         if (/彩云天气|caiyun|colorfulclouds/i.test(n)) return "彩云天气";
+        if (/和风天气|qweather/i.test(n)) return "和风天气";
         if (/^apple(?: weather)?$|^weatherkit$/i.test(n)) return "Apple";
         return "其他来源";
     };
@@ -12409,6 +12472,12 @@ function localWK3Diagnostic(before, after, binary, url) {
                 AirQuality.ScaleMatches(p?.scale, "HJ6332012") ? "中国" : "未识别";
             const index = p => Number.isInteger(p?.index) ? String(p.index) : "—";
             return scale(a)+" "+index(a)+"→"+scale(b)+" "+index(b);
+        }
+        if (k === localMinuteProduct) {
+            const rows = Array.isArray(b?.minutes) ? b.minutes : [];
+            const now = Date.now() / 1000;
+            const wet = rows.filter(row => row.startTime >= now - 60 && row.startTime < now + 3600 && row.precipitationIntensity > 0).length;
+            return rows.length+" 条; 未来一小时 "+wet+" 条有降水";
         }
         const list = k === "forecastHourly" ? "hours" : "days";
         const map = new Map((a?.[list] ?? []).filter(row=>row?.forecastStart != null).map(row=>[row.forecastStart,row]));
@@ -12434,9 +12503,14 @@ function localWK3Diagnostic(before, after, binary, url) {
     const original = $response;
     const url = new URL(req.url);
     if (url.protocol !== "https:" || url.hostname !== "weatherkit.apple.com" ||
-        !url.pathname.startsWith("/api/v3/weather/") || Number(original.status) !== 200) return {};
-    const country = url.searchParams.get("country")?.toUpperCase() ||
-        url.pathname.split("/")[4]?.split("-").at(-1)?.toUpperCase();
+        Number(original.status) !== 200) return {};
+    const isWeather = url.pathname.startsWith("/api/v3/weather/");
+    const isAvailability = url.pathname.startsWith("/api/v1/availability/");
+    if (!isWeather && !isAvailability) return {};
+    const params = /^\/api\/v[13]\/(?:weather|availability)\/([a-z0-9-]+)\/(-?\d+(?:\.\d+)?)\/(-?\d+(?:\.\d+)?)$/i.exec(url.pathname);
+    if (!params || Math.abs(Number(params[2])) > 90 || Math.abs(Number(params[3])) > 180) return {};
+    const localeCountry = params[1].split("-").slice(1).at(-1)?.toUpperCase();
+    const country = url.searchParams.get("country")?.toUpperCase() || localeCountry;
     if (country !== "CN") return {};
     const headers = { ...original.headers };
     const media = Object.entries(headers)
@@ -12460,12 +12534,23 @@ function localWK3Diagnostic(before, after, binary, url) {
         const b = ArrayBuffer.isView(right) ? new Uint8Array(right.buffer, right.byteOffset, right.byteLength) : new Uint8Array(right);
         return a.length === b.length && a.every((value, i) => value === b[i]);
     };
-    const output = await Response(req, candidate);
+    let output;
+    if (isAvailability) {
+        if (wasBinary || typeof before !== "string" || before.length > 256 * 1024) return {};
+        const args = qs.parse(typeof $argument === "undefined" ? undefined : $argument);
+        if (!localMinuteOptions(args.NextHour) ||
+            !String(args.DataSets ?? "").split(",").includes(localMinuteProduct)) return {};
+        const apple = JSON.parse(before);
+        if (!Array.isArray(apple) || !apple.every(item => typeof item === "string") ||
+            apple.includes(localMinuteProduct)) return {};
+        output = { headers, body: JSON.stringify([...apple, localMinuteProduct]) };
+        console.log("[WK3 核对] 可用性:已补分钟降水");
+    } else output = await Response(req, candidate);
     const result = output.body;
     const changed = result != null && !sameBody(result, before) &&
         (wasBinary ? (result instanceof ArrayBuffer || ArrayBuffer.isView(result)) : typeof result === "string");
     // The diagnostic must never interfere with the response path.
-    try { localWK3Diagnostic(before, changed ? result : before, wasBinary, url); }
+    try { if (isWeather) localWK3Diagnostic(before, changed ? result : before, wasBinary, url); }
     catch { console.log("[WK3 核对] 无法解码核对"); }
     if (!changed) return {};
     const correctedHeaders = { ...output.headers };

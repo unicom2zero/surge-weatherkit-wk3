@@ -7,7 +7,11 @@ const script = readFileSync(new URL('./weatherkit-wk3-local.js', import.meta.url
 const moduleText = readFileSync(new URL('./WeatherKit-WK3-local.sgmodule', import.meta.url), 'utf8');
 const rule = moduleText.split('\n').find(line => line.startsWith('iRingo-WK3-Local = '));
 const matcher = new RegExp(rule.match(/pattern=([^,]+)/)[1]);
-const args = rule.match(/argument="([^"]+)"/)[1];
+const defaults = Object.fromEntries(moduleText.match(/^#!arguments=(.+)$/m)[1].split(',').map(item=>item.split(':')));
+assert.equal(moduleText.match(/^#!version=(.+)$/m)[1], '1.1.0');
+const argsFor = (name, settings) => moduleText.split('\n').find(line=>line.startsWith(name+' = '))
+    .match(/argument="([^"]+)"/)[1].replace(/\{\{\{(\w+)\}\}\}/g, (_, k) => ({...defaults,...settings})[k]);
+const args = argsFor('iRingo-WK3-Local');
 const url = 'https://weatherkit.apple.com/api/v3/weather/zh-Hans-CN/30/120?dataSets=currentWeather,weatherAlerts';
 const responseJSON = { currentWeather: {metadata:{providerName:'Apple',temporarilyUnavailable:false},temperature:20,conditionCode:'RAIN',retainedField:42}, airQuality:{index:31,scale:"HJ6332012",metadata:{providerName:"Apple",temporarilyUnavailable:false},pollutants:[]}, weatherAlerts:{alerts:[]} };
 const weather = {status:'ok',result:{realtime:{status:'ok',cloudrate:0.25,skycon:'CLEAR_DAY',humidity:0.65,precipitation:{local:{intensity:0}},pressure:101300,temperature:27,apparent_temperature:28,visibility:10,wind:{direction:90,speed:3}}},location:[120,30]};
@@ -20,7 +24,7 @@ weather.result.realtime.air_quality = {obs_time:date, description:{usa:"Moderate
 weather.result.daily=daily;
 weather.result.hourly=hourly;
 
-async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false, winds, missingUSAQI=false, responseText=JSON.stringify(responseJSON), failed=false, status=200, media }={}) {
+async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false, winds, missingUSAQI=false, responseText=JSON.stringify(responseJSON), failed=false, status=200, media, minutely, qFixture, settings, providerStatus=200, providerMalicious=false, nativeMinute=false }={}) {
     const providerResponse = structuredClone(weather);
     if (missingUSAQI) delete providerResponse.result.realtime.air_quality.aqi.usa;
     if (winds) {
@@ -28,6 +32,16 @@ async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false
         providerResponse.result.hourly.wind[0].direction = winds.hourly;
         for (const key of ["wind_08h_20h", "wind_20h_32h"])
             providerResponse.result.daily[key] = [{avg:{direction:winds.daily,speed:2},max:{speed:4}}];
+    }
+    const paths = [];
+    const availability = requestUrl.includes('/api/v1/availability/');
+    const stamp = Math.floor(Date.now()/60000)*60;
+    if (minutely) {
+        providerResponse.server_time = stamp + (minutely.offset ?? 0);
+        providerResponse.result.minutely = {
+            status:'ok', description:'未来一小时有雨', probability:[.8,.8,.8,.8],
+            precipitation_2h:Array.from({length:120},(_,i)=>i>=8 && i<=39 ? 3 : 0), ...minutely,
+        };
     }
     const providers = [];
     const logs = [];
@@ -40,13 +54,23 @@ async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false
         $script:{startTime:Date.now()/1000},
         $request:{method:'GET',url:requestUrl,headers:{Accept:'application/vnd.apple.flatbuffer;messageType=WK3.Weather'}},
         $response:{status,headers:{'Content-Type': media ?? (binary ? 'application/vnd.apple.flatbuffer;messageType=WK3.Weather' : 'application/json'),'Content-Length':'123','Content-Encoding':'gzip',ETag:'original'},body:responseText},
-        $argument:args,
+        $argument:argsFor(availability ? 'iRingo-WK3-Availability' : 'iRingo-WK3-Local', settings),
         $httpClient:{get:(request, cb)=>{
             const u = new URL(request.url);
             providers.push(u.hostname);
-            assert.equal(u.hostname,'api.caiyunapp.com','mock only: no unrelated destination');
+            paths.push(u);
+            assert.ok(['api.caiyunapp.com','demo.xy.qweatherapi.com'].includes(u.hostname),'mock only: no unrelated destination');
             if (failed) cb('synthetic network error');
-            else cb(null,{status:200,headers:{'Content-Type':'application/json'}},JSON.stringify(providerResponse));
+            else {
+                const body = u.hostname.endsWith('qweatherapi.com') ? qFixture(stamp) : providerResponse;
+                if (u.pathname.endsWith('/minutely') || u.hostname.endsWith('qweatherapi.com')) {
+                    assert.equal(request.timeout,3);
+                    assert.equal(request["auto-redirect"],false);
+                    if (u.hostname.endsWith('qweatherapi.com')) assert.equal(request.headers["X-QW-Api-Key"],"demo_testKey");
+                }
+                cb(null,{status:providerStatus,headers:{'Content-Type':'application/json'}},
+                    providerMalicious ? 'bad secret input' : JSON.stringify(body));
+            }
         }},
     });
     const setup = binary ? (broken ? '$response.body = Uint8Array.of(1,2,3).buffer;\n' : `{
@@ -55,7 +79,13 @@ async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false
         const d = Ae.Codec.encode("DailyForecastData", b, {days:[{forecastStart:${epoch},temperatureMax:29,daytimeForecast:{windDirection:100},conditionCode:["CLOUDY"]}]});
         const a = Ae.Codec.encode("AirQuality", b, { index: 31, scale:"HJ6332012", metadata:{providerName:"Apple",temporarilyUnavailable:false}, pollutants:[] });
         const c = Ae.Codec.encode("CurrentWeatherData", b, { temperature:20, windDirection:140, conditionCode:["CLOUDY"] });
+        const n = ${nativeMinute} ? Ae.Codec.encode("NextHourForecastData",b,{
+            metadata:{providerName:"Apple", temporarilyUnavailable:false},
+            forecastStart:${stamp}, forecastEnd:${stamp + 3600},
+            minutes:[{startTime:${stamp},precipitationIntensity:1}],
+        }) : 0;
         Ae.Weather.startWeather(b);
+        if (n) Ae.Weather.addForecastNextHour(b,n);
         Ae.Weather.addAirQuality(b,a);
         Ae.Weather.addForecastDaily(b,d);
         Ae.Weather.addForecastHourly(b,h);
@@ -67,7 +97,7 @@ async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false
     const expose = `globalThis.readWK3 = bytes => {
         const root = Ae.Weather.getRootAsWeather(new ByteBuffer(new Uint8Array(bytes)));
         const wk3=Ae.Codec.decode("Weather",root);
-        return { temperature:wk3.currentWeather?.temperature, airQuality:wk3.airQuality?.index, scale:wk3.airQuality?.scale, provider:wk3.airQuality?.metadata?.providerName, category:wk3.airQuality?.categoryIndex,
+        return { temperature:wk3.currentWeather?.temperature, airQuality:wk3.airQuality?.index, minute:wk3.forecastNextHour, scale:wk3.airQuality?.scale, provider:wk3.airQuality?.metadata?.providerName, category:wk3.airQuality?.categoryIndex,
             windNow:wk3.currentWeather?.windDirection, windHourly:wk3.forecastHourly?.hours?.[0]?.windDirection,
             windDaily:wk3.forecastDaily?.days?.[0]?.daytimeForecast?.windDirection,
             condition:wk3.currentWeather?.conditionCode?.[0], daily:wk3.forecastDaily?.days?.[0]?.temperatureMax,
@@ -80,13 +110,13 @@ async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false
     const timer = setTimeout(()=>scope.$done({timeout:true}),3000);
     const result = await step.finally(()=>clearTimeout(timer));
     assert.equal(result.timeout,undefined);
-    return {result,providers,logs,scope};
+    return {result,providers,logs,scope,paths};
 }
 
 test('module matches only HTTPS WK3 weather and keeps alerts out of default edits',()=>{
     assert(matcher.test(url));
     for (const candidate of [url.replace('/v3/','/v2/'),url.replace('weatherkit.apple.com','weatherkit-apple.com'),url.replace('/v3/weather/','/v1/weatherAlerts/'),url.replace('https:','http:')]) assert(!matcher.test(candidate),candidate);
-    assert.equal(new URLSearchParams(args).get('DataSets'),'currentWeather,forecastDaily,forecastHourly,airQuality');
+    assert.equal(new URLSearchParams(args).get('DataSets'),'currentWeather,forecastDaily,forecastHourly,airQuality,forecastNextHour');
 });
 test('actual patched script changes the current temperature in JSON but leaves air quality and alerts intact',async()=>{
     const {result, providers,logs} = await run();
@@ -228,4 +258,111 @@ test("all four products can be independently verified in one delivered WK3 respo
 test("failed JSON AQI keeps the exact original including formatting",async()=>{
     const {result}=await run({missingUSAQI:true, responseText:JSON.stringify(responseJSON,null,2),requestUrl:url.replace("currentWeather,weatherAlerts","airQuality")});
     assert.deepEqual(Object.keys(result),[]);
+});
+
+const minuteURL = url.replace('currentWeather,weatherAlerts','forecastNextHour');
+const availabilityURL = url.replace('/api/v3/weather/','/api/v1/availability/').split('?')[0];
+test('CN availability advertises only forecastNextHour and preserves all Apple capabilities', async()=>{
+    const {result,providers}=await run({requestUrl:availabilityURL,jsonBytes:true,responseText:'["airQuality","futureCapability"]'});
+    assert.deepEqual(JSON.parse(result.body),["airQuality","futureCapability","forecastNextHour"]);
+    assert.equal(result.headers["Cache-Control"],"no-store");
+    assert.deepEqual(providers,[]);
+});
+for (const [label, input] of [
+    ['already present',{responseText:'["forecastNextHour","foo"]'}],
+    ['unknown shape',{responseText:'{"capabilities":[]}'}],
+    ['disabled',{settings:{nextHourProvider:'WeatherKit'}}],
+    ['out of scope',{requestUrl:availabilityURL+'?country=US'}],
+    ['ambiguous locale',{requestUrl:availabilityURL.replace('zh-Hans-CN','zh-Hans')}],
+    ['invalid coordinates',{requestUrl:availabilityURL.replace('/30/','/130/')}],
+    ['non-200',{status:403}],
+    ['QWeather without credentials',{settings:{nextHourProvider:'QWeather'}}],
+]) test('availability unchanged: '+label, async()=>{
+    const {result,providers}=await run({requestUrl:availabilityURL,responseText:'["currentWeather"]',...input});
+    assert.deepEqual(Object.keys(result),[]);
+    assert.equal(providers.length,0);
+});
+test('Caiyun: WK3 binary backfills minute data with the upstream enum vector; AQI and weather still rewrite', async()=>{
+    const {result,scope,logs,paths}=await run({requestUrl:minuteURL+',currentWeather,airQuality',binary:true,minutely:{}});
+    assert.ok(result.body,JSON.stringify(logs));
+    const body=scope.readWK3(result.body);
+    const data=body.minute;
+    assert.equal(data.metadata.providerName,'彩云天气');
+    assert.equal(data.metadata.latitude,30);
+    assert.equal(data.metadata.longitude,120);
+    assert.equal(data.minutes.length,85);
+    assert.equal(data.forecastEnd-data.forecastStart,85*60);
+    assert.ok(data.minutes[9].precipitationIntensity>0);
+    assert.equal(data.minutes[9].precipitationChance,80);
+    assert.ok(data.summary.some(row=>row.condition.includes('RAIN')));
+    assert.ok(data.condition.some(row=>row.forecastToken==='START' || row.forecastToken==='START_STOP'));
+    assert.equal(body.airQuality,87);
+    assert.equal(body.temperature,27);
+    assert.equal(paths.filter(u=>u.pathname.endsWith('/minutely')).length,1);
+    const log=logs.map(x=>x.join(' ')).find(x=>x.includes('[WK3 核对]'));
+    assert.match(log,/分钟降水:已改写.*85 条.*有降水/);
+    assert.doesNotMatch(log,/https?:\/\/|demo_testKey/);
+});
+test('Caiyun: JSON preserves scalar minute summary and Apple unrelated fields',async()=>{
+    const {result}=await run({requestUrl:minuteURL,minutely:{},jsonBytes:true});
+    const p=JSON.parse(result.body);
+    assert.ok(p.forecastNextHour.summary.some(row=>row.condition==='RAIN'));
+    assert.deepEqual(p.weatherAlerts,responseJSON.weatherAlerts);
+});
+test('Caiyun: dry data is not converted to rain',async()=>{
+    const {result}=await run({requestUrl:minuteURL,minutely:{precipitation_2h:Array(120).fill(0),description:'未来两小时无降水',probability:[0,0,0,0]}});
+    const p=JSON.parse(result.body).forecastNextHour;
+    assert.ok(p.minutes.every(row=>row.precipitationIntensity===0));
+    assert.ok(p.summary.every(row=>row.condition==='CLEAR'));
+});
+test('keeps existing Apple minute slices without contacting the provider',async()=>{
+    for(const binary of [false,true]){
+        const {result,providers}=await run({requestUrl:minuteURL,minutely:{},binary,nativeMinute:true,
+            responseText:JSON.stringify({forecastNextHour:{metadata:{providerName:'Apple'},minutes:[{precipitationIntensity:1}]}})});
+        assert.deepEqual(Object.keys(result),[]);
+        assert.equal(providers.length,0);
+    }
+});
+test('backfills temporarily unavailable Apple JSON minute product',async()=>{
+    const {result}=await run({requestUrl:minuteURL,minutely:{},
+        responseText:'{"forecastNextHour":{"metadata":{"temporarilyUnavailable":true}}}'});
+    assert.equal(JSON.parse(result.body).forecastNextHour.metadata.providerName,'彩云天气');
+});
+for(const [label,input] of [
+    ['not requested',{requestUrl:url}],
+    ['disabled',{settings:{nextHourProvider:'WeatherKit'}}],
+    ['untrusted QWeather host',{settings:{nextHourProvider:'QWeather',qWeatherHost:'demo.qweatherapi.com.other.com',qWeatherKey:'demo_testKey'}}],
+    ['out-of-scope country',{requestUrl:minuteURL+'&country=US'}],
+    ['provider non-200',{providerStatus:403}],
+    ['missing provider payload',{minutely:undefined}],
+    ['provider malformed JSON',{providerMalicious:true}],
+    ['provider stale',{minutely:{offset:-3600}}],
+    ['provider future',{minutely:{offset:3600}}],
+    ['provider negative rain',{minutely:{precipitation_2h:Array(120).fill(-1)}}],
+    ['provider short forecast',{minutely:{precipitation_2h:Array(12).fill(0)}}],
+    ['provider invalid probability',{minutely:{probability:[0,.4,2,0]}}],
+]) test('no minute write: '+label, async()=>{
+    const {result, logs,paths}=await run({requestUrl:minuteURL,minutely:{},...input});
+    if (label === 'not requested') assert.equal(JSON.parse(result.body).forecastNextHour,undefined);
+    else assert.deepEqual(Object.keys(result),[]);
+    const log=logs.flat().join(' ');
+    assert.doesNotMatch(log,/bad secret input|demo_testKey/);
+    if (['not requested','disabled','untrusted QWeather host','out-of-scope country'].includes(label))
+        assert.ok(!paths.some(u=>u.pathname.endsWith('/minutely') || u.hostname.endsWith('qweatherapi.com')));
+});
+test('QWeather: valid 5-minute rain buckets map to WK3 minute rows via upstream',async()=>{
+    const {result,paths,scope,logs}=await run({requestUrl:minuteURL,binary:true,
+        settings:{nextHourProvider:'QWeather',qWeatherHost:'demo.xy.qweatherapi.com',qWeatherKey:'demo_testKey'},
+        qFixture: stamp=>({code:'200',summary:'未来将有雨',updateTime:new Date(stamp*1000).toISOString(),
+            fxLink:'https://www.qweather.com',
+            minutely:Array.from({length:24},(_,i)=>({fxTime:new Date((stamp+300+i*300)*1000).toISOString(),
+                precip:i>=1&&i<=5?'0.50':'0.0', type:'rain'}))})});
+    assert.ok(result.body,JSON.stringify(logs));
+    const p=scope.readWK3(result.body).minute;
+    assert.equal(p.metadata.providerName,'和风天气');
+    assert.equal(p.minutes[5].precipitationIntensity,6);
+    assert.equal(p.minutes[6].startTime-p.minutes[5].startTime,60);
+    assert.equal(p.forecastStart,p.minutes[0].startTime);
+    assert.ok(p.summary.some(r=>r.condition.includes('RAIN')));
+    assert.equal(paths[0].searchParams.get('location'), '120.00,30.00');
 });
