@@ -32,6 +32,80 @@ function normalizeLocalWK3(product, value, original) {
     return walk(types.Weather.find(field => field.name === product)?.type, value, original);
 }
 
+
+async function injectLocalUSAQI(original, env, binary = false) {
+    const cn = AirQuality.Config.Scales.HJ6332012.weatherKitScale.name;
+    const us = AirQuality.Config.Scales.EPA_NowCast.weatherKitScale.name;
+    if (!original?.metadata || !AirQuality.ScaleMatches(original.scale, cn)) return original;
+    const provider = await env.colorfulClouds.CurrentAirQuality(true);
+    // Preserve the original on any upstream problem. Never relabel a Chinese reading.
+    if (!provider?.metadata || provider.metadata.temporarilyUnavailable ||
+        !AirQuality.ScaleMatches(provider.scale, us) ||
+        !Number.isInteger(provider.index) || provider.index < 0 || provider.index > 500 ||
+        !Number.isInteger(provider.categoryIndex) || provider.categoryIndex < 1 || provider.categoryIndex > 6 ||
+        !Array.isArray(provider.pollutants) || !provider.pollutants.length) return original;
+    const metadata = { ...original.metadata, ...provider.metadata, providerName: "彩云天气" };
+    if (binary) {
+        const asUInt = value => Number.isInteger(value) && value >= 0 && value <= 4294967295;
+        const time = typeof metadata.reportedTime === "string"
+            ? Math.trunc(Date.parse(metadata.reportedTime) / 1000) : metadata.reportedTime;
+        metadata.reportedTime = asUInt(time) ? time :
+            asUInt(original.metadata.reportedTime) ? original.metadata.reportedTime : undefined;
+    }
+    return {
+        ...original, ...provider, metadata,
+        previousDayComparison: AirQuality.Config.CompareCategoryIndexes.UNKNOWN,
+    };
+}
+
+function localWK3Diagnostic(before, after, binary, url) {
+    const supported = ["currentWeather", "forecastHourly", "forecastDaily", "airQuality"];
+    const labels = { currentWeather:"实况", forecastHourly:"逐小时", forecastDaily:"逐日", airQuality:"AQI" };
+    const wanted = new Set(url.searchParams.get("dataSets")?.split(",") ?? []);
+    const names = supported.filter(name => wanted.has(name));
+    if (!names.length) return;
+    const decode = body => {
+        if (!binary) return { json: JSON.parse(body), failures: [] };
+        const bytes = ArrayBuffer.isView(body)
+            ? new Uint8Array(body.buffer, body.byteOffset, body.byteLength) : new Uint8Array(body);
+        return WeatherKit3.decodeWithReport(new ByteBuffer(bytes), names);
+    };
+    const old = decode(before), fresh = decode(after);
+    const pname = p => {
+        const n = p?.metadata?.providerName;
+        if (typeof n !== "string") return "未标注";
+        if (/彩云天气|caiyun|colorfulclouds/i.test(n)) return "彩云天气";
+        if (/^apple(?: weather)?$|^weatherkit$/i.test(n)) return "Apple";
+        return "其他来源";
+    };
+    const val = x => Number.isFinite(x) ? (Math.round(x * 10) / 10) + "°C" : "—";
+    const sample = (k,a,b) => {
+        if (k === "currentWeather") return val(a?.temperature) + "→" + val(b?.temperature);
+        if (k === "airQuality") {
+            const scale = p => AirQuality.ScaleMatches(p?.scale, "EPA_NowCast") ? "美国" :
+                AirQuality.ScaleMatches(p?.scale, "HJ6332012") ? "中国" : "未识别";
+            const index = p => Number.isInteger(p?.index) ? String(p.index) : "—";
+            return scale(a)+" "+index(a)+"→"+scale(b)+" "+index(b);
+        }
+        const list = k === "forecastHourly" ? "hours" : "days";
+        const map = new Map((a?.[list] ?? []).filter(row=>row?.forecastStart != null).map(row=>[row.forecastStart,row]));
+        const newer = (b?.[list] ?? []).find(row=>map.has(row?.forecastStart));
+        if (!newer) return "无同一时段样本";
+        const older = map.get(newer.forecastStart);
+        if (k === "forecastHourly") return val(older.temperature)+"→"+val(newer.temperature);
+        return val(older.temperatureMin)+"/"+val(older.temperatureMax)+"→"+val(newer.temperatureMin)+"/"+val(newer.temperatureMax);
+    };
+    const fragments = supported.map(k=>{
+        if (!wanted.has(k)) return labels[k]+":未请求";
+        if ([...old.failures,...fresh.failures].some(f=>f.name === k)) return labels[k]+":无法核对";
+        const a=old.json?.[k], b=fresh.json?.[k];
+        if (!b) return labels[k]+":无数据";
+        const changed = JSON.stringify(a) !== JSON.stringify(b);
+        return labels[k]+":"+(changed ? "已改写" : "未变化")+"("+pname(a)+"→"+pname(b)+"; "+sample(k,a,b)+")";
+    });
+    console.log("[WK3 核对] "+fragments.join(" | "));
+}
+
 (async () => {
     const req = $request;
     const original = $response;
@@ -65,8 +139,12 @@ function normalizeLocalWK3(product, value, original) {
     };
     const output = await Response(req, candidate);
     const result = output.body;
-    if (result == null || sameBody(result, before)) return {};
-    if (wasBinary ? !(result instanceof ArrayBuffer || ArrayBuffer.isView(result)) : typeof result !== "string") return {};
+    const changed = result != null && !sameBody(result, before) &&
+        (wasBinary ? (result instanceof ArrayBuffer || ArrayBuffer.isView(result)) : typeof result === "string");
+    // The diagnostic must never interfere with the response path.
+    try { localWK3Diagnostic(before, changed ? result : before, wasBinary, url); }
+    catch { console.log("[WK3 核对] 无法解码核对"); }
+    if (!changed) return {};
     const correctedHeaders = { ...output.headers };
     for (const name of Object.keys(correctedHeaders)) {
         if (/^(content-length|content-encoding|etag|content-md5|digest|content-digest|cache-control)$/i.test(name)) delete correctedHeaders[name];
