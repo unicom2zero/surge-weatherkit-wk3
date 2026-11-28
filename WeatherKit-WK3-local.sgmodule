@@ -1,6 +1,6 @@
-#!name=iRingo WeatherKit WK3 风向修复测试版
-#!desc=仅处理中国大陆 WK3 的当前天气、小时预报和每日预报；旧版处理 v1/v2。适配基于 NSRingo 开发脚本。
+#!name=iRingo WeatherKit WK3 美国 AQI 诊断版
+#!desc=处理中国大陆 WK3 天气与美国 AQI；旧版处理 v1/v2。适配基于 NSRingo 开发脚本。
 [Script]
-iRingo-WK3-Local = type=http-response, pattern=^https:\/\/weatherkit\.apple\.com\/api\/v3\/weather\/, requires-body=1, binary-body-mode=1, engine=webview, timeout=5, script-path=https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/4fd57b5512db01dfb14a7efadb9dda33ef21924c/weatherkit-wk3-local.js, argument="Storage=Argument&LogLevel=WARN&DataSets=currentWeather,forecastDaily,forecastHourly&Weather.Replace=CN&Weather.Provider=ColorfulClouds"
+iRingo-WK3-Local = type=http-response, pattern=^https:\/\/weatherkit\.apple\.com\/api\/v3\/weather\/, requires-body=1, binary-body-mode=1, engine=webview, timeout=5, script-path=https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/bf0c9b5e0ceb348e1b9de8c4dccc8c3e726272b2/weatherkit-wk3-local.js, argument="Storage=Argument&LogLevel=WARN&DataSets=currentWeather,forecastDaily,forecastHourly,airQuality&Weather.Replace=CN&Weather.Provider=ColorfulClouds"
 [MITM]
 hostname = %APPEND% weatherkit.apple.com
