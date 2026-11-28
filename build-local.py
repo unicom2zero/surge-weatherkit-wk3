@@ -18,9 +18,9 @@ if body.count(needle) != 1:
 body = body.replace(needle, b"patch[name] = normalizeLocalWK3(name, result, original);")
 for old, new in [
     (b'await replaceWeather("airQuality", product => InjectAirQuality(product, Settings, Caches, enviroments));',
-     b'await replaceWeather("airQuality", product => injectLocalUSAQI(product, enviroments));'),
+     b'await replaceWeather("airQuality", product => injectLocalUSAQI(product, enviroments, false, Settings));'),
     (b'patch.airQuality = await InjectAirQuality(body.airQuality, Settings, Caches, enviroments);',
-     b'await replaceWeather("airQuality", product => injectLocalUSAQI(product, enviroments, true));'),
+     b'await replaceWeather("airQuality", product => injectLocalUSAQI(product, enviroments, true, Settings));'),
 ]:
     if body.count(old) != 1:
         raise SystemExit("Unexpected WK3 AQI dispatch")

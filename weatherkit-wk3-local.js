@@ -11549,7 +11549,7 @@ async function Response($request, $response) {
                                             switch (dataSet) {
                                                 case "airQuality":
                                                     // 物理缺失时按既有补齐语义注入 / Backfill when physically missing, as in the binary path.
-                                                    await replaceWeather("airQuality", product => injectLocalUSAQI(product, enviroments));
+                                                    await replaceWeather("airQuality", product => injectLocalUSAQI(product, enviroments, false, Settings));
                                                     break;
                                                 case "currentWeather":
                                                     await replaceWeather("currentWeather", product => InjectCurrentWeather(product, Settings, enviroments));
@@ -11758,7 +11758,7 @@ async function Response($request, $response) {
                                                     if (Settings?.LogLevel === "DEBUG" || Settings?.LogLevel === "ALL") {
                                                         matchEnum.airQuality();
                                                     }
-                                                    await replaceWeather("airQuality", product => injectLocalUSAQI(product, enviroments, true));
+                                                    await replaceWeather("airQuality", product => injectLocalUSAQI(product, enviroments, true, Settings));
                                                     break;
                                                 }
                                                 case "forecastNextHour": {
@@ -12369,7 +12369,60 @@ function normalizeLocalWK3(product, value, original) {
 }
 
 
-async function injectLocalUSAQI(original, env, binary = false) {
+const localAQIHistoryKey = "iRingo.WK3.Local.US-AQI-history.v1";
+const localAQIObservationTime = value => {
+    if (Number.isSafeInteger(value) && value > 0) return value;
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:?\d{2})$/i.test(value)) return NaN;
+    return Math.floor(Date.parse(value) / 1000);
+};
+
+// Store only recent, genuinely observed Caiyun US AQI values, locally in Surge.
+// China is UTC+8 without DST, so subtracting 24 hourly buckets is the same local hour.
+function localUSYesterday(provider, colorfulClouds, enabled) {
+    const {UNKNOWN} = AirQuality.Config.CompareCategoryIndexes;
+    if (!enabled || typeof $persistentStore === "undefined") return UNKNOWN;
+    const now = Math.floor(Date.now() / 1000);
+    const observed = localAQIObservationTime(provider?.metadata?.reportedTime);
+    const lat = Number(colorfulClouds?.latitude), lon = Number(colorfulClouds?.longitude);
+    if (colorfulClouds?.latitude == null || colorfulClouds?.longitude == null ||
+        !Number.isFinite(lat) || Math.abs(lat) > 90 || !Number.isFinite(lon) || Math.abs(lon) > 180 ||
+        !Number.isFinite(observed) || observed < now - 2 * 3600 || observed > now + 120) return UNKNOWN;
+    // Match the same point area (~110 m) without keeping a raw URL or precise coordinates.
+    let hash = 14695981039346656037n;
+    const cell = lat.toFixed(3) + "," + lon.toFixed(3);
+    for (let i = 0; i < cell.length; i++)
+        hash = BigInt.asUintN(64, (hash ^ BigInt(cell.charCodeAt(i))) * 1099511628211n);
+    const point = hash.toString(16).padStart(16, "0");
+    const hour = Math.floor(observed / 3600);
+    const oldest = now - 48 * 3600;
+    const valid = row => Array.isArray(row) && row.length === 3 &&
+        typeof row[0] === "string" && /^[0-9a-f]{16}$/.test(row[0]) &&
+        Number.isSafeInteger(row[1]) && row[1] >= oldest && row[1] <= now + 120 &&
+        Number.isInteger(row[2]) && row[2] >= 0 && row[2] <= 500;
+    try {
+        let original = [];
+        const raw = $persistentStore.read(localAQIHistoryKey);
+        if (typeof raw === "string" && raw.length < 25000) {
+            try { const parsed = JSON.parse(raw); if (Array.isArray(parsed)) original = parsed; } catch {}
+        }
+        const rows = new Map();
+        const put = row => {
+            const id = row[0] + ":" + Math.floor(row[1] / 3600);
+            const existing = rows.get(id);
+            if (!existing || row[1] >= existing[1]) rows.set(id, row);
+        };
+        for (const row of original) if (valid(row)) put(row);
+        const prior = rows.get(point + ":" + (hour - 24));
+        put([point, observed, provider.index]);
+        const saved = JSON.stringify([...rows.values()].sort((a,b) => b[1] - a[1]).slice(0, 240));
+        if (saved !== raw) $persistentStore.write(saved, localAQIHistoryKey);
+        if (!prior) return UNKNOWN;
+        const priorCategory = AirQuality.CategoryIndex(prior[2], AirQuality.Config.Scales.EPA_NowCast.categories);
+        return AirQuality.CompareCategoryIndexes(provider.categoryIndex, priorCategory);
+    } catch { return UNKNOWN; }
+}
+
+async function injectLocalUSAQI(original, env, binary = false, settings) {
     const cn = AirQuality.Config.Scales.HJ6332012.weatherKitScale.name;
     const us = AirQuality.Config.Scales.EPA_NowCast.weatherKitScale.name;
     if (!original?.metadata || !AirQuality.ScaleMatches(original.scale, cn)) return original;
@@ -12390,7 +12443,7 @@ async function injectLocalUSAQI(original, env, binary = false) {
     }
     return {
         ...original, ...provider, metadata,
-        previousDayComparison: AirQuality.Config.CompareCategoryIndexes.UNKNOWN,
+        previousDayComparison: localUSYesterday(provider, env.colorfulClouds, settings?.AirQuality?.Comparison?.LocalYesterday === true),
     };
 }
 
@@ -12499,7 +12552,9 @@ function localWK3Diagnostic(before, after, binary, url) {
             const scale = p => AirQuality.ScaleMatches(p?.scale, "EPA_NowCast") ? "美国" :
                 AirQuality.ScaleMatches(p?.scale, "HJ6332012") ? "中国" : "未识别";
             const index = p => Number.isInteger(p?.index) ? String(p.index) : "—";
-            return scale(a)+" "+index(a)+"→"+scale(b)+" "+index(b);
+            const trend = {BETTER:"较昨日好转", SAME:"与昨日同等级", WORSE:"较昨日变差"};
+            return scale(a)+" "+index(a)+"→"+scale(b)+" "+index(b)+
+                (scale(b) === "美国" && pname(b) === "彩云天气" ? "; 昨日对比="+(trend[b?.previousDayComparison] ?? "无可比记录") : "");
         }
         if (k === localMinuteProduct) {
             const rows = Array.isArray(b?.minutes) ? b.minutes : [];

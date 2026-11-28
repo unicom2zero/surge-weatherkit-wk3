@@ -8,7 +8,7 @@ const moduleText = readFileSync(new URL('./WeatherKit-WK3-local.sgmodule', impor
 const rule = moduleText.split('\n').find(line => line.startsWith('iRingo-WK3-Local = '));
 const matcher = new RegExp(rule.match(/pattern=([^,]+)/)[1]);
 const defaults = Object.fromEntries(moduleText.match(/^#!arguments=(.+)$/m)[1].split(',').map(item=>item.split(':')));
-assert.equal(moduleText.match(/^#!version=(.+)$/m)[1], '1.1.1');
+assert.equal(moduleText.match(/^#!version=(.+)$/m)[1], '1.2.0');
 const argsFor = (name, settings) => moduleText.split('\n').find(line=>line.startsWith(name+' = '))
     .match(/argument="([^"]+)"/)[1].replace(/\{\{\{(\w+)\}\}\}/g, (_, k) => ({...defaults,...settings})[k]);
 const args = argsFor('iRingo-WK3-Local');
@@ -24,8 +24,11 @@ weather.result.realtime.air_quality = {obs_time:date, description:{usa:"Moderate
 weather.result.daily=daily;
 weather.result.hourly=hourly;
 
-async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false, winds, missingUSAQI=false, responseText=JSON.stringify(responseJSON), failed=false, status=200, media, minutely, qFixture, settings, providerStatus=200, providerMalicious=false, nativeMinute=false, observedType, observedOffset=0 }={}) {
+async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false, winds, missingUSAQI=false, responseText=JSON.stringify(responseJSON), failed=false, status=200, media, minutely, qFixture, settings, providerStatus=200, providerMalicious=false, nativeMinute=false, observedType, observedOffset=0, aqIndex, obsISO, history, aqPoint, clock }={}) {
     const providerResponse = structuredClone(weather);
+    if (aqIndex !== undefined) providerResponse.result.realtime.air_quality.aqi.usa = aqIndex;
+    if (obsISO != null) providerResponse.result.realtime.air_quality.obs_time = obsISO;
+    if (aqPoint) requestUrl = requestUrl.replace("/30/120?",aqPoint);
     if (missingUSAQI) delete providerResponse.result.realtime.air_quality.aqi.usa;
     if (winds) {
         providerResponse.result.realtime.wind.direction = winds.realtime;
@@ -52,10 +55,14 @@ async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false
     const logs = [];
     const scope = vm.createContext({
         URL, URLSearchParams, TextDecoder, TextEncoder,
+        Date: clock == null ? Date : class extends Date {
+            constructor(...values) { super(...(values.length ? values : [clock])); }
+            static now() {return clock;}
+        },
         setTimeout, clearTimeout,
         console:{log:(...v)=>logs.push(v),warn:(...v)=>logs.push(v),error:(...v)=>logs.push(v)},
         $environment:{'surge-version':'test'},
-        $persistentStore:{read:()=>null,write:()=>true},
+        $persistentStore:history ?? {read:()=>null,write:()=>true},
         $script:{startTime:Date.now()/1000},
         $request:{method:'GET',url:requestUrl,headers:{Accept:'application/vnd.apple.flatbuffer;messageType=WK3.Weather'}},
         $response:{status,headers:{'Content-Type': media ?? (binary ? 'application/vnd.apple.flatbuffer;messageType=WK3.Weather' : 'application/json'),'Content-Length':'123','Content-Encoding':'gzip',ETag:'original'},body:responseText},
@@ -104,7 +111,7 @@ async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false
     const expose = `globalThis.readWK3 = bytes => {
         const root = Ae.Weather.getRootAsWeather(new ByteBuffer(new Uint8Array(bytes)));
         const wk3=Ae.Codec.decode("Weather",root);
-        return { temperature:wk3.currentWeather?.temperature, airQuality:wk3.airQuality?.index, minute:wk3.forecastNextHour, scale:wk3.airQuality?.scale, provider:wk3.airQuality?.metadata?.providerName, category:wk3.airQuality?.categoryIndex,
+        return { temperature:wk3.currentWeather?.temperature, airQuality:wk3.airQuality?.index, yesterday:wk3.airQuality?.previousDayComparison, minute:wk3.forecastNextHour, scale:wk3.airQuality?.scale, provider:wk3.airQuality?.metadata?.providerName, category:wk3.airQuality?.categoryIndex,
             windNow:wk3.currentWeather?.windDirection, windHourly:wk3.forecastHourly?.hours?.[0]?.windDirection,
             windDaily:wk3.forecastDaily?.days?.[0]?.daytimeForecast?.windDirection,
             condition:wk3.currentWeather?.conditionCode?.[0], daily:wk3.forecastDaily?.days?.[0]?.temperatureMax,
@@ -407,4 +414,82 @@ test('type probe rejects older observation, without guessing a phase',async()=>{
     // Independently simulate old realtime without making the minute response itself stale.
     const {result}=await run({requestUrl:minuteURL,minutely:liveGeneric,observedType:'LIGHT_RAIN',observedOffset:-360});
     assert.deepEqual(Object.keys(result),[]);
+});
+
+const aqiURL = url.replace('currentWeather,weatherAlerts','airQuality');
+const timeYesterday = Date.parse('2026-11-27T12:19:00+08:00');
+const timeToday = Date.parse('2026-11-28T12:56:00+08:00');
+function persistent() {
+    const values=new Map();
+    return {values, read:k=>values.get(k)??null, write:(v,k)=>(values.set(k,v),true)};
+}
+const runAQ = (history, clock, aqIndex, more={}) => run({
+    requestUrl:aqiURL, history, clock, aqIndex,
+    obsISO:new Date(clock-5*60000).toISOString(), ...more,
+});
+const jsonAQ = r => JSON.parse(r.result.body).airQuality;
+const storedRows = s => JSON.parse(s.values.get('iRingo.WK3.Local.US-AQI-history.v1') ?? '[]');
+
+test('cold start does not invent yesterday; stores only time, opaque point cell, and valid index',async()=>{
+    const store=persistent();
+    const r=await runAQ(store,timeToday,87);
+    assert.equal(jsonAQ(r).index,87);
+    assert.equal(jsonAQ(r).previousDayComparison,'UNKNOWN');
+    assert.equal(storedRows(store).length,1);
+    assert.match(storedRows(store)[0][0],/^[0-9a-f]{16}$/);
+    assert.equal(storedRows(store)[0][2],87);
+    assert.equal(r.providers.length,1);
+    assert.doesNotMatch(JSON.stringify(storedRows(store)),/https?:|30\.000|120\.000/);
+});
+for(const [past,today,expected] of [[110,87,'BETTER'],[35,87,'WORSE'],[72,87,'SAME']]){
+    test('WK3 yesterday '+expected+' compares US categories at same point/hour',async()=>{
+        const history=persistent();
+        await runAQ(history,timeYesterday,past,{binary:true});
+        const current=await runAQ(history,timeToday,today,{binary:true});
+        const p=current.scope.readWK3(current.result.body);
+        assert.equal(p.yesterday,expected);
+        assert.equal(p.airQuality,today);
+        assert.equal(p.scale,'EPA_NowCast');
+        assert.equal(current.providers.length,1);
+        assert.equal(storedRows(history).length,2);
+    });
+}
+test('JSON writes a verified local US comparison and exposes it in safe diagnostics',async()=>{
+    const h=persistent();
+    await runAQ(h,timeYesterday,29);
+    const r=await runAQ(h,timeToday,90);
+    assert.equal(jsonAQ(r).previousDayComparison,'WORSE');
+    assert.match(r.logs.flat().find(x=>String(x).includes('[WK3 核对]')),/昨日对比=较昨日变差/);
+});
+for(const [name, extra] of [
+    ['different location',{aqPoint:'/31/120?'}],
+    ['different local hour',{clock:timeToday+3600000,obsISO:new Date(timeToday+3600000).toISOString()}],
+    ['feature off',{settings:{aqiYesterday:'false'}}],
+]) test('does not compare or borrow yesterday from '+name,async()=>{
+    const h=persistent();
+    await runAQ(h,timeYesterday,130);
+    const r=await runAQ(h,timeToday,40,extra);
+    assert.equal(jsonAQ(r).previousDayComparison,'UNKNOWN');
+    assert.equal(storedRows(h).length,name==='feature off'?1:2);
+});
+test('invalid observation timestamps do not seed the cache',async()=>{
+    const h=persistent();
+    for(const obs of ['n/a','2026-11-26T12:30:00+08:00','2026-11-28T13:30:00+08:00']){
+        const r=await runAQ(h,timeToday,90,{obsISO:obs});
+        assert.equal(jsonAQ(r).previousDayComparison,'UNKNOWN');
+        assert.equal(storedRows(h).length,0);
+    }
+});
+test('out-of-order reads cannot replace a newer sample in its hour; expired rows are pruned',async()=>{
+    const h=persistent();
+    await runAQ(h,timeYesterday-72*3600000,30);
+    await runAQ(h,timeYesterday+18*60000,135);
+    await runAQ(h,timeYesterday+20*60000,25,{obsISO:new Date(timeYesterday-5*60000).toISOString()});
+    assert.deepEqual(storedRows(h).map(row=>row[2]),[135]);
+    assert.equal(jsonAQ(await runAQ(h,timeToday,55)).previousDayComparison,'BETTER');
+});
+test('cache read failure never interrupts today’s AQI',async()=>{
+    const r=await runAQ({read:k=>{if(k.includes('US-AQI'))throw Error();return null;},write:()=>false},timeToday,80);
+    assert.equal(jsonAQ(r).index,80);
+    assert.equal(jsonAQ(r).previousDayComparison,'UNKNOWN');
 });
