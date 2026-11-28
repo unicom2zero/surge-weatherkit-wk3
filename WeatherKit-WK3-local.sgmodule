@@ -1,0 +1,6 @@
+#!name=iRingo WeatherKit WK3 测试版
+#!desc=仅处理中国大陆 WK3 的当前天气、小时预报和每日预报；旧版处理 v1/v2。适配基于 NSRingo 开发脚本。
+[Script]
+iRingo-WK3-Local = type=http-response, pattern=^https:\/\/weatherkit\.apple\.com\/api\/v3\/weather\/, requires-body=1, binary-body-mode=1, engine=webview, timeout=5, script-path=https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/58f8abed43e8d2262864f2fcbb77057f26df34b0/weatherkit-wk3-local.js, argument="Storage=Argument&LogLevel=WARN&DataSets=currentWeather,forecastDaily,forecastHourly&Weather.Replace=CN&Weather.Provider=ColorfulClouds"
+[MITM]
+hostname = %APPEND% weatherkit.apple.com
