@@ -1,6 +1,11 @@
 # iRingo WeatherKit WK3 美国 AQI 诊断版
 
-[Surge 模块长期更新地址](https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/wk3-us-aqi/WeatherKit-WK3-local.sgmodule) · [旧版回滚](https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/6e0f42ad17e72833b2373ee64c5a6682271b5d37/WeatherKit-WK3-local.sgmodule)
+[Surge 模块长期更新地址](https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/wk3-us-aqi/WeatherKit-WK3-local.sgmodule) · [旧版回滚](https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/08a237c9e6a22651bba4d976792f4be683454788/WeatherKit-WK3-local.sgmodule)
+
+## 1.2.1：WK3 预报字段兼容
+
+- 适配实况、逐小时、逐日和日内时段的新增字段，保留 Apple 字段原值；仍遇到未识别字段时，保留对应原产品。AQI 与分钟降水策略不变。
+- iPhone 上的兼容预览已验证实况、逐小时、逐日均能改写。常用链接不变；在 Surge 更新常用模块后，关闭兼容预览与字段诊断模块。
 
 ## 1.2.0：昨日美标 AQI 对比
 
@@ -23,4 +28,4 @@
 
 沿用 [NSRingo 开发分支](https://github.com/NSRingo/WeatherKit/tree/aab9c782e145257edc15178ac9b585bbf1eedfe6) 的 [固定公开构建](https://gist.githubusercontent.com/VirgilClyne/862db28df04be7523476d10b61b128f2/raw/d29aca3220b859bdbd24d0e9b382a9b92bfe63e3/response.dev.bundle.js) 与其协议、降水摘要和起止计算。上游授权见 LICENSE。
 
-`python3 build-local.py <下载的上游构建>` 验证 SHA-256 后生成脚本；`node --test test-replay.mjs` 用模拟 Surge 回放 JSON 与 WK3 FlatBuffer。真机卡片及推送待验证。
+`python3 build-local.py <下载的上游构建>` 验证 SHA-256 后生成基础脚本，`python3 build-wk3-compat.py` 生成兼容脚本；`node --test test-replay.mjs` 用模拟 Surge 回放 JSON 与 WK3 FlatBuffer。真机卡片及推送待验证。
