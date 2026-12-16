@@ -1,0 +1,10 @@
+#!name=iRingo WeatherKit WK3 字段诊断（临时）
+#!desc=临时排查 WK3 解码：额外记录表名和槽位数，不改变原有改写策略。不要与常用 WK3 模块同时启用。
+#!version=1.2.0-diag.1
+#!arguments=nextHourProvider:ColorfulClouds,qWeatherHost:off,qWeatherKey:off,aqiYesterday:true
+#!arguments-desc=nextHourProvider: ColorfulClouds (默认)、QWeather (需私有 Host 和 API Key) 或 WeatherKit (不添加分钟降水)；aqiYesterday: 是否在本机记录并比较昨日美标 AQI。
+[Script]
+iRingo-WK3-TableDiag = type=http-response, pattern=^https:\/\/weatherkit\.apple\.com\/api\/v3\/weather\/, requires-body=1, binary-body-mode=1, engine=webview, timeout=6, script-path=https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/c5df7a3c1dfe7152d141185b07c3ac840294798c/weatherkit-wk3-table-diag.js, argument="Storage=Argument&LogLevel=WARN&DataSets=currentWeather,forecastDaily,forecastHourly,airQuality,forecastNextHour&Weather.Replace=CN&Weather.Provider=ColorfulClouds&AirQuality.Comparison.LocalYesterday={{{aqiYesterday}}}&NextHour.Provider={{{nextHourProvider}}}&NextHour.QWeatherHost={{{qWeatherHost}}}&NextHour.QWeatherKey={{{qWeatherKey}}}"
+iRingo-WK3-TableDiag-Availability = type=http-response, pattern=^https:\/\/weatherkit\.apple\.com\/api\/v1\/availability\/, requires-body=1, engine=webview, timeout=5, script-path=https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/c5df7a3c1dfe7152d141185b07c3ac840294798c/weatherkit-wk3-table-diag.js, argument="Storage=Argument&LogLevel=WARN&DataSets=forecastNextHour&NextHour.Provider={{{nextHourProvider}}}&NextHour.QWeatherHost={{{qWeatherHost}}}&NextHour.QWeatherKey={{{qWeatherKey}}}"
+[MITM]
+hostname = %APPEND% weatherkit.apple.com
