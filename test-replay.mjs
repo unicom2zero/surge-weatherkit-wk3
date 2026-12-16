@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { test } from 'node:test';
 
-const script = readFileSync(new URL('./weatherkit-wk3-local.js', import.meta.url), 'utf8');
+const script = readFileSync(new URL(process.env.WK3_COMPAT ? './weatherkit-wk3-compat.js' : './weatherkit-wk3-local.js', import.meta.url), 'utf8');
 const moduleText = readFileSync(new URL('./WeatherKit-WK3-local.sgmodule', import.meta.url), 'utf8');
 const rule = moduleText.split('\n').find(line => line.startsWith('iRingo-WK3-Local = '));
 const matcher = new RegExp(rule.match(/pattern=([^,]+)/)[1]);
@@ -24,7 +24,7 @@ weather.result.realtime.air_quality = {obs_time:date, description:{usa:"Moderate
 weather.result.daily=daily;
 weather.result.hourly=hourly;
 
-async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false, winds, missingUSAQI=false, responseText=JSON.stringify(responseJSON), failed=false, status=200, media, minutely, qFixture, settings, providerStatus=200, providerMalicious=false, nativeMinute=false, observedType, observedOffset=0, aqIndex, obsISO, history, aqPoint, clock }={}) {
+async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false, winds, missingUSAQI=false, responseText=JSON.stringify(responseJSON), failed=false, status=200, media, minutely, qFixture, settings, providerStatus=200, providerMalicious=false, nativeMinute=false, observedType, observedOffset=0, aqIndex, obsISO, history, aqPoint, clock, appleSlots=[], additionalUnknown=false }={}) {
     const providerResponse = structuredClone(weather);
     if (aqIndex !== undefined) providerResponse.result.realtime.air_quality.aqi.usa = aqIndex;
     if (obsISO != null) providerResponse.result.realtime.air_quality.obs_time = obsISO;
@@ -89,10 +89,16 @@ async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false
     });
     const setup = binary ? (broken ? '$response.body = Uint8Array.of(1,2,3).buffer;\n' : `{
         const b = new Builder(4096);
-        const h = Ae.Codec.encode("HourlyForecastData", b, {hours:[{forecastStart:${epoch},temperature:21,windDirection:120,conditionCode:["CLOUDY"],precipitationAmount:{expected:2.5,minimum:2,maximum:3}}]});
-        const d = Ae.Codec.encode("DailyForecastData", b, {days:[{forecastStart:${epoch},temperatureMax:29,daytimeForecast:{windDirection:100},conditionCode:["CLOUDY"]}]});
+        const h = Ae.Codec.encode("HourlyForecastData", b, {hours:[{unknown26:${JSON.stringify(appleSlots[2]??null)},forecastStart:${epoch},temperature:21,windDirection:120,conditionCode:["CLOUDY"],precipitationAmount:{expected:2.5,minimum:2,maximum:3}}]});
+        const d = Ae.Codec.encode("DailyForecastData", b, {days:[{unknown36:${JSON.stringify(appleSlots[1]??null)},forecastStart:${epoch},temperatureMax:29,daytimeForecast:{windDirection:100},conditionCode:["CLOUDY"]}]});
         const a = Ae.Codec.encode("AirQuality", b, { index: 31, scale:"HJ6332012", metadata:{providerName:"Apple",temporarilyUnavailable:false}, pollutants:[] });
-        const c = Ae.Codec.encode("CurrentWeatherData", b, { temperature:20, windDirection:140, conditionCode:["CLOUDY"] });
+        let c;
+        if (${additionalUnknown}) {
+            const n = Ae.Schema.tables.CurrentWeatherData.length;
+            b.startObject(n+1); b.addFieldInt8(n, 7, 0); c = b.endObject();
+        } else {
+            c = Ae.Codec.encode("CurrentWeatherData", b, { unknown34:${JSON.stringify(appleSlots[0]??null)}, temperature:20, windDirection:140, conditionCode:["CLOUDY"] });
+        }
         const n = ${nativeMinute} ? Ae.Codec.encode("NextHourForecastData",b,{
             metadata:{providerName:"Apple", temporarilyUnavailable:false},
             forecastStart:${stamp}, forecastEnd:${stamp + 3600},
@@ -111,7 +117,7 @@ async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false
     const expose = `globalThis.readWK3 = bytes => {
         const root = Ae.Weather.getRootAsWeather(new ByteBuffer(new Uint8Array(bytes)));
         const wk3=Ae.Codec.decode("Weather",root);
-        return { temperature:wk3.currentWeather?.temperature, airQuality:wk3.airQuality?.index, yesterday:wk3.airQuality?.previousDayComparison, minute:wk3.forecastNextHour, scale:wk3.airQuality?.scale, provider:wk3.airQuality?.metadata?.providerName, category:wk3.airQuality?.categoryIndex,
+        return { appleSlots:[wk3.currentWeather?.unknown34,wk3.forecastDaily?.days?.[0]?.unknown36,wk3.forecastHourly?.hours?.[0]?.unknown26], temperature:wk3.currentWeather?.temperature, airQuality:wk3.airQuality?.index, yesterday:wk3.airQuality?.previousDayComparison, minute:wk3.forecastNextHour, scale:wk3.airQuality?.scale, provider:wk3.airQuality?.metadata?.providerName, category:wk3.airQuality?.categoryIndex,
             windNow:wk3.currentWeather?.windDirection, windHourly:wk3.forecastHourly?.hours?.[0]?.windDirection,
             windDaily:wk3.forecastDaily?.days?.[0]?.daytimeForecast?.windDirection,
             condition:wk3.currentWeather?.conditionCode?.[0], daily:wk3.forecastDaily?.days?.[0]?.temperatureMax,
@@ -492,4 +498,21 @@ test('cache read failure never interrupts today’s AQI',async()=>{
     const r=await runAQ({read:k=>{if(k.includes('US-AQI'))throw Error();return null;},write:()=>false},timeToday,80);
     assert.equal(jsonAQ(r).index,80);
     assert.equal(jsonAQ(r).previousDayComparison,'UNKNOWN');
+});
+
+test('WK3 compatibility: the three known byte fields survive rewriting, including 0 and >127', {skip:!process.env.WK3_COMPAT}, async()=>{
+    const {result, scope} = await run({binary:true, requestUrl:url.replace('currentWeather,weatherAlerts','currentWeather,forecastDaily,forecastHourly'), appleSlots:[201, 0, 255]});
+    const p = scope.readWK3(result.body);
+    assert.deepEqual(Array.from(p.appleSlots), [201,0,255]);
+    assert.deepEqual([p.temperature,p.daily,p.hourly],[27,32,25]);
+});
+test('WK3 compatibility: absent byte fields remain absent', {skip:!process.env.WK3_COMPAT}, async()=>{
+    const {result, scope} = await run({binary:true});
+    assert.deepEqual(Array.from(scope.readWK3(result.body).appleSlots), [undefined,undefined,undefined]);
+});
+test('WK3 compatibility: an extra unrecognized field still prevents that product from being rewritten', {skip:!process.env.WK3_COMPAT}, async()=>{
+    const {result, logs, providers} = await run({binary:true, additionalUnknown:true, requestUrl:url.replace(/([?&]dataSets=)[^&]*/, '$1currentWeather')});
+    assert.ok(JSON.stringify(logs).includes('skip failed dataSet: currentWeather'));
+    assert.equal(result.body, undefined);
+    assert.deepEqual(providers, []);
 });
