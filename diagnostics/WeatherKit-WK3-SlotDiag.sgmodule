@@ -1,7 +1,7 @@
 #!name=WK3 Slot15 诊断（仅记录）
 #!desc=仅检查 Apple WK3 原始根槽 #8/#15，不改写天气、不发起额外网络请求。测试时暂时停用正式 WK3 模块；完成后恢复。
-#!version=0.1.0
+#!version=0.1.1
 [Script]
-iRingo-WK3-SlotDiag = type=http-response, pattern=^https:\/\/weatherkit\.apple\.com\/api\/v3\/weather\/, requires-body=1, binary-body-mode=1, engine=webview, timeout=5, script-path=https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/5e2e44cbfe24454fc9e873edabddc6765ccb8920/diagnostics/wk3-root-slot15.js
+iRingo-WK3-SlotDiag = type=http-response, pattern=^https:\/\/weatherkit\.apple\.com\/api\/v3\/weather\/, requires-body=1, binary-body-mode=1, engine=webview, timeout=5, script-path=https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/67da425bdf7f94703ab5c032158ff30092a7e27f/diagnostics/wk3-root-slot15.js
 [MITM]
 hostname = %APPEND% weatherkit.apple.com
