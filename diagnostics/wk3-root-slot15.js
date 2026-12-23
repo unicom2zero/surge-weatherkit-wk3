@@ -1,8 +1,24 @@
 // WK3 root-slot diagnostic. Read-only; no network calls or response edits.
 (function () {
   try {
-    const bytes = new Uint8Array($response.bodyBytes || []);
-    if (bytes.length < 8) { console.log("[WK3 SlotDiag] no binary response"); return; }
+    const raw = $response.bodyBytes ?? $response.body;
+    const headers = $response.headers || {};
+    const ct = Object.entries(headers).find(([k])=>k.toLowerCase()==="content-type")?.[1] || "unknown";
+    const status = $response.status || $response.statusCode || "unknown";
+    let bytes;
+    if (raw instanceof ArrayBuffer) bytes = new Uint8Array(raw);
+    else if (ArrayBuffer.isView(raw)) bytes = new Uint8Array(raw.buffer,raw.byteOffset,raw.byteLength);
+    else if (Array.isArray(raw)) bytes = Uint8Array.from(raw);
+    else if (typeof raw === "string" && /json/i.test(ct)) {
+      try {
+        const json = JSON.parse(raw);
+        const statements = json.forecastHighlights?.statements || [];
+        console.log("[WK3 SlotDiag] JSON status="+status+" #8="+JSON.stringify(statements.slice(0,10).map(s=>({text:String(s.statementText||"").slice(0,200),start:s.startTime,end:s.endTime}))));
+      }catch(_){console.log("[WK3 SlotDiag] JSON parse failed status="+status);}
+      return;
+    } else if (typeof raw === "string" && !/json/i.test(ct)) bytes = Uint8Array.from(raw, c=>c.charCodeAt(0)&255);
+    console.log("[WK3 SlotDiag] status="+status+" content-type="+ct+" source="+($response.bodyBytes!=null?"bodyBytes":"body")+" type="+Object.prototype.toString.call(raw)+" length="+(bytes?.length||0));
+    if (!bytes || bytes.length < 8) { console.log("[WK3 SlotDiag] no binary response"); return; }
     const d = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const ok = (p,n) => Number.isSafeInteger(p) && p >= 0 && p+n <= bytes.length;
     const u16 = p => d.getUint16(p,true), u32 = p => d.getUint32(p,true), i32 = p => d.getInt32(p,true);
