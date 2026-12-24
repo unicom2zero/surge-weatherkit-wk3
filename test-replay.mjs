@@ -20,7 +20,7 @@ const argsFor = (name, settings) => moduleText.split('\n').find(line=>line.start
 const args = argsFor(prefix);
 const url = 'https://weatherkit.apple.com/api/v3/weather/zh-Hans-CN/30/120?dataSets=currentWeather,weatherAlerts';
 const responseJSON = { currentWeather: {metadata:{providerName:'Apple',temporarilyUnavailable:false},temperature:20,conditionCode:'RAIN',retainedField:42}, airQuality:{index:31,scale:"HJ6332012",metadata:{providerName:"Apple",temporarilyUnavailable:false},pollutants:[]}, weatherAlerts:{alerts:[]} };
-const weather = {status:'ok',result:{realtime:{status:'ok',cloudrate:0.25,skycon:'CLEAR_DAY',humidity:0.65,precipitation:{local:{intensity:0}},pressure:101300,temperature:27,apparent_temperature:28,visibility:10,wind:{direction:90,speed:3}}},location:[120,30]};
+const weather = {status:'ok',result:{realtime:{status:'ok',cloudrate:0.25,skycon:'CLEAR_DAY',humidity:0.65,precipitation:{local:{intensity:0}},pressure:101300,temperature:27,apparent_temperature:28,visibility:10,wind:{direction:90,speed:3}}},location:[30,120]};
 
 const date="2026-11-28T08:00:00+08:00";
 const epoch=Date.parse(date)/1000;
@@ -30,11 +30,13 @@ weather.result.realtime.air_quality = {obs_time:date, description:{usa:"Moderate
 weather.result.daily=daily;
 weather.result.hourly=hourly;
 
-async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false, winds, missingUSAQI=false, responseText=JSON.stringify(responseJSON), failed=false, status=200, media, minutely, qFixture, settings, providerStatus=200, providerMalicious=false, nativeMinute=false, observedType, observedOffset=0, aqIndex, obsISO, history, aqPoint, clock, appleSlots=[], dayParts=[], additionalUnknown=false, showerCard=false, cardTitle='Showers in your area', cardBody='Showers expected from 12:00 tomorrow to 01:00 星期五.', extraCardBody=null, appleAQI='present', missingObs=false, providerLocation, invalidPollutants=false }={}) {
+async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false, winds, missingUSAQI=false, responseText=JSON.stringify(responseJSON), failed=false, status=200, media, minutely, qFixture, settings, providerStatus=200, providerMalicious=false, nativeMinute=false, observedType, observedOffset=0, aqIndex, obsISO, history, aqPoint, clock, appleSlots=[], dayParts=[], additionalUnknown=false, showerCard=false, cardTitle='Showers in your area', cardBody='Showers expected from 12:00 tomorrow to 01:00 星期五.', extraCardBody=null, appleAQI='present', missingObs=false, providerLocation, invalidPollutants=false, providerServerTime, blankUSDescription=false }={}) {
     const providerResponse = structuredClone(weather);
     if (aqIndex !== undefined) providerResponse.result.realtime.air_quality.aqi.usa = aqIndex;
     if (obsISO != null) providerResponse.result.realtime.air_quality.obs_time = obsISO;
     if (missingObs) delete providerResponse.result.realtime.air_quality.obs_time;
+    if (providerServerTime !== undefined) providerResponse.server_time=providerServerTime;
+    if (blankUSDescription) providerResponse.result.realtime.air_quality.description.usa="";
     if (providerLocation) providerResponse.location=providerLocation;
     if (invalidPollutants) for(const k of ['co','no2','so2','o3','pm25','pm10']) providerResponse.result.realtime.air_quality[k]=-1;
 
@@ -670,7 +672,7 @@ for(const [label,input] of [
     ['missing observation time',{missingObs:true}],
     ['stale observation time',{obsISO:new Date(aqClock-3*3600000).toISOString()}],
     ['future timestamp',{obsISO:new Date(aqClock+3600000).toISOString()}],
-    ['wrong location',{providerLocation:[121,31]}],
+    ['wrong location',{providerLocation:[31,121]}],
     ['missing US reading',{missingUSAQI:true}],
     ['all pollutants invalid',{invalidPollutants:true}],
     ['provider error',{failed:true}],
@@ -704,4 +706,47 @@ test('new AQI root coexists with preserved and translated slot 15',async()=>{
 test('zero US AQI is a valid reading when fresh and supported',async()=>{
     const {result}=await aqBackfill({aqIndex:0});
     assert.equal(JSON.parse(result.body).airQuality.index,0);
+});
+
+test('accepts documented realtime response without separate AQ observation time, but does not fabricate yesterday data',async()=>{
+    for(const binary of [false,true]){
+        const history=persistent();
+        const {result,scope,logs}=await aqBackfill({binary,history,missingObs:true,providerServerTime:Math.floor(aqClock/1000)-5});
+        assert.ok(result.body,JSON.stringify(logs));
+        const p=binary?scope.readWK3(result.body):JSON.parse(result.body).airQuality;
+        assert.equal(binary?p.airQuality:p.index,87);
+        assert.equal(binary?p.yesterday:p.previousDayComparison,'UNKNOWN');
+        assert.equal((binary?p.aqMetadata:p.metadata).reportedTime,Math.floor(aqClock/1000)-5);
+        assert.equal(storedRows(history).length,0);
+        assert.match(logs.flat().join(' '),/实时响应时间，未提供独立观测时间/);
+        assert.doesNotMatch(binary?'':result.body,/localReportedOnly/);
+    }
+});
+for(const [label,input] of [
+    ['stale realtime report',{missingObs:true,providerServerTime:Math.floor(aqClock/1000)-301}],
+    ['future realtime report',{missingObs:true,providerServerTime:Math.floor(aqClock/1000)+121}],
+    ['invalid explicit observation despite fresh report',{obsISO:'invalid',providerServerTime:Math.floor(aqClock/1000)}],
+    ['wrong reversed location',{providerLocation:[120,30]}],
+    ['missing US description',{blankUSDescription:true}],
+]){
+    test('backfill safely rejected: '+label,async()=>{
+        const {result,logs}=await aqBackfill(input);
+        assert.deepEqual(Object.keys(result),[],JSON.stringify(logs));
+        assert.match(logs.flat().join(' '),/AQI:无数据/);
+    });
+}
+
+test('backfilled and existing-city AQI use identical full schema and metadata for same valid reading',async()=>{
+    for(const binary of [false,true]){
+        const normal=await aqBackfill({binary,appleAQI:'present',responseText:JSON.stringify(responseJSON)});
+        const filled=await aqBackfill({binary});
+        const get=r=>binary?JSON.parse(JSON.stringify(r.scope.readSelected(r.result.body).json.airQuality)):JSON.parse(r.result.body).airQuality;
+        const a=get(normal),b=get(filled);
+        assert.deepEqual(b,a);
+        assert.equal(b.metadata.providerName,'彩云天气');
+        assert.equal(b.scale,'EPA_NowCast');
+        assert.equal(typeof b.categoryIndex,'number');
+        assert.equal(typeof b.index,'number');
+        assert.ok(b.pollutants.every(p=>Number.isFinite(p.amount)&&typeof p.pollutantType==='string'&&typeof p.units==='string'));
+    }
 });

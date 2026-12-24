@@ -92,14 +92,20 @@ async function injectLocalUSAQI(original, env, binary = false, settings) {
     // Only fill a physically missing or explicitly unavailable requested product.
     const backfill = original == null || original.metadata?.temporarilyUnavailable === true;
     if (!backfill && (!original?.metadata || !AirQuality.ScaleMatches(original.scale, cn))) return original;
+    if (backfill) console.log("[WK3 AQI v1.2.5] 检查缺失产品");
     const provider = await env.colorfulClouds.CurrentAirQuality(true, true, backfill);
     // Preserve the original on any upstream problem. Never relabel a Chinese reading.
     if (!provider?.metadata || provider.metadata.temporarilyUnavailable ||
         !AirQuality.ScaleMatches(provider.scale, us) ||
         !Number.isInteger(provider.index) || provider.index < 0 || provider.index > 500 ||
         !Number.isInteger(provider.categoryIndex) || provider.categoryIndex < 1 || provider.categoryIndex > 6 ||
-        !Array.isArray(provider.pollutants) || !provider.pollutants.length) return original;
+        !Array.isArray(provider.pollutants) || !provider.pollutants.length) {
+        if (backfill) console.log("[WK3 AQI v1.2.5] 没有通过校验的美标 AQI");
+        return original;
+    }
+    const {localReportedOnly, ...providerFields} = provider;
     const metadata = { ...original?.metadata, ...provider.metadata, providerName: "彩云天气" };
+    if (!metadata.language) metadata.language = env.colorfulClouds.weatherKitLanguage;
     let pollutants = provider.pollutants;
     if (backfill) {
         // Raw observation freshness and returned location were checked by CurrentAirQuality.
@@ -110,11 +116,14 @@ async function injectLocalUSAQI(original, env, binary = false, settings) {
             !Number.isFinite(latitude) || Math.abs(latitude) > 90 || !Number.isFinite(longitude) || Math.abs(longitude) > 180) return original;
         // Never populate missing sensors with placeholder or negative readings.
         pollutants = provider.pollutants.filter(p => Number.isFinite(p.amount) && p.amount >= 0 && typeof p.pollutantType === "string");
-        if (!pollutants.length) return original;
+        if (!pollutants.length) {
+            console.log("[WK3 AQI v1.2.5] 污染物数据无效");
+            return original;
+        }
         // The endpoint accepts longitude,latitude; explicitly set the request coordinates.
         metadata.latitude = latitude;
         metadata.longitude = longitude;
-        metadata.language = env.colorfulClouds.weatherKitLanguage;
+        console.log("[WK3 AQI v1.2.5] 数据有效：" + (localReportedOnly ? "实时响应时间，未提供独立观测时间" : "观测时间已核验"));
     }
     if (binary) {
         const asUInt = value => Number.isInteger(value) && value >= 0 && value <= 4294967295;
@@ -124,8 +133,10 @@ async function injectLocalUSAQI(original, env, binary = false, settings) {
             asUInt(original?.metadata?.reportedTime) ? original.metadata.reportedTime : undefined;
     }
     return {
-        ...original, ...provider, metadata, pollutants,
-        previousDayComparison: localUSYesterday(provider, env.colorfulClouds, settings?.AirQuality?.Comparison?.LocalYesterday === true),
+        ...original, ...providerFields, metadata, pollutants,
+        // An API report timestamp is not a measured observation timestamp.
+        previousDayComparison: localReportedOnly ? AirQuality.Config.CompareCategoryIndexes.UNKNOWN :
+            localUSYesterday(provider, env.colorfulClouds, settings?.AirQuality?.Comparison?.LocalYesterday === true),
     };
 }
 

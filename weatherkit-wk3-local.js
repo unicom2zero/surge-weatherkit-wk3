@@ -6261,17 +6261,32 @@ class ColorfulClouds {
             return failedAirQuality;
         }
 
-        // A missing Apple product can only be created from a fresh, same-location observation.
+        // v2.6 returns location in [latitude,longitude] order. The realtime
+        // API may omit a separate AQI observation time; server_time is a report timestamp.
+        let localAQReport, localReportedOnly = false;
         if (strictObservation) {
             const rawAQ = realtime.result?.realtime?.air_quality;
-            const observed = localAQIObservationTime(rawAQ?.obs_time);
             const now = Math.floor(Date.now() / 1000);
             const location = realtime.location;
-            if (!Number.isSafeInteger(observed) || observed < now - 2 * 3600 || observed > now + 120 ||
-                !Array.isArray(location) || location.length < 2 ||
+            if (!Array.isArray(location) || location.length < 2 ||
                 !Number.isFinite(location[0]) || !Number.isFinite(location[1]) ||
-                Math.abs(location[0] - Number(this.longitude)) > 0.1 ||
-                Math.abs(location[1] - Number(this.latitude)) > 0.1) return failedAirQuality;
+                Math.abs(location[0] - Number(this.latitude)) > 0.1 ||
+                Math.abs(location[1] - Number(this.longitude)) > 0.1) {
+                console.log("[WK3 AQI v1.2.5] 数据位置不符");
+                return failedAirQuality;
+            }
+            if (typeof rawAQ?.description?.usa !== "string" || !rawAQ.description.usa.trim()) {
+                console.log("[WK3 AQI v1.2.5] 地点无可用美标 AQI");
+                return failedAirQuality;
+            }
+            localReportedOnly = rawAQ.obs_time == null;
+            localAQReport = localReportedOnly ? realtime.server_time : rawAQ.obs_time;
+            const reported = localAQIObservationTime(localAQReport);
+            if (!Number.isSafeInteger(reported) || reported < now - (localReportedOnly ? 300 : 7200) ||
+                reported > now + 120) {
+                console.log("[WK3 AQI v1.2.5] 实况时间缺失、过期或异常");
+                return failedAirQuality;
+            }
         }
 
         // 彩云在不支持位置时 usa 描述为空字符串。
@@ -6282,7 +6297,8 @@ class ColorfulClouds {
 
         // 构建与算法无关的基础空气质量结构。
         const particularAirQuality = {
-            metadata: this.#Metadata(realtime.result.realtime.air_quality.obs_time, realtime.location),
+            metadata: this.#Metadata(strictObservation ? localAQReport : realtime.result.realtime.air_quality.obs_time, realtime.location),
+            ...(localReportedOnly ? {localReportedOnly:true} : {}),
             pollutants: this.#CreatePollutants(realtime.result.realtime.air_quality, useUsa ? undefined : "HJ6332012"),
             previousDayComparison: AirQuality.Config.CompareCategoryIndexes.UNKNOWN,
         };
@@ -12441,14 +12457,20 @@ async function injectLocalUSAQI(original, env, binary = false, settings) {
     // Only fill a physically missing or explicitly unavailable requested product.
     const backfill = original == null || original.metadata?.temporarilyUnavailable === true;
     if (!backfill && (!original?.metadata || !AirQuality.ScaleMatches(original.scale, cn))) return original;
+    if (backfill) console.log("[WK3 AQI v1.2.5] 检查缺失产品");
     const provider = await env.colorfulClouds.CurrentAirQuality(true, true, backfill);
     // Preserve the original on any upstream problem. Never relabel a Chinese reading.
     if (!provider?.metadata || provider.metadata.temporarilyUnavailable ||
         !AirQuality.ScaleMatches(provider.scale, us) ||
         !Number.isInteger(provider.index) || provider.index < 0 || provider.index > 500 ||
         !Number.isInteger(provider.categoryIndex) || provider.categoryIndex < 1 || provider.categoryIndex > 6 ||
-        !Array.isArray(provider.pollutants) || !provider.pollutants.length) return original;
+        !Array.isArray(provider.pollutants) || !provider.pollutants.length) {
+        if (backfill) console.log("[WK3 AQI v1.2.5] 没有通过校验的美标 AQI");
+        return original;
+    }
+    const {localReportedOnly, ...providerFields} = provider;
     const metadata = { ...original?.metadata, ...provider.metadata, providerName: "彩云天气" };
+    if (!metadata.language) metadata.language = env.colorfulClouds.weatherKitLanguage;
     let pollutants = provider.pollutants;
     if (backfill) {
         // Raw observation freshness and returned location were checked by CurrentAirQuality.
@@ -12459,11 +12481,14 @@ async function injectLocalUSAQI(original, env, binary = false, settings) {
             !Number.isFinite(latitude) || Math.abs(latitude) > 90 || !Number.isFinite(longitude) || Math.abs(longitude) > 180) return original;
         // Never populate missing sensors with placeholder or negative readings.
         pollutants = provider.pollutants.filter(p => Number.isFinite(p.amount) && p.amount >= 0 && typeof p.pollutantType === "string");
-        if (!pollutants.length) return original;
+        if (!pollutants.length) {
+            console.log("[WK3 AQI v1.2.5] 污染物数据无效");
+            return original;
+        }
         // The endpoint accepts longitude,latitude; explicitly set the request coordinates.
         metadata.latitude = latitude;
         metadata.longitude = longitude;
-        metadata.language = env.colorfulClouds.weatherKitLanguage;
+        console.log("[WK3 AQI v1.2.5] 数据有效：" + (localReportedOnly ? "实时响应时间，未提供独立观测时间" : "观测时间已核验"));
     }
     if (binary) {
         const asUInt = value => Number.isInteger(value) && value >= 0 && value <= 4294967295;
@@ -12473,8 +12498,10 @@ async function injectLocalUSAQI(original, env, binary = false, settings) {
             asUInt(original?.metadata?.reportedTime) ? original.metadata.reportedTime : undefined;
     }
     return {
-        ...original, ...provider, metadata, pollutants,
-        previousDayComparison: localUSYesterday(provider, env.colorfulClouds, settings?.AirQuality?.Comparison?.LocalYesterday === true),
+        ...original, ...providerFields, metadata, pollutants,
+        // An API report timestamp is not a measured observation timestamp.
+        previousDayComparison: localReportedOnly ? AirQuality.Config.CompareCategoryIndexes.UNKNOWN :
+            localUSYesterday(provider, env.colorfulClouds, settings?.AirQuality?.Comparison?.LocalYesterday === true),
     };
 }
 
