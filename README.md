@@ -2,6 +2,11 @@
 
 [Surge 模块长期更新地址](https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/wk3-us-aqi/WeatherKit-WK3-local.sgmodule) · [旧版回滚](https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/08a237c9e6a22651bba4d976792f4be683454788/WeatherKit-WK3-local.sgmodule)
 
+## 1.2.3：补齐阵雨提示时间句式
+
+- 支持已验证的 until（持续至）和 from/to（开始与结束时间可省略日期标签）阵雨提示。只翻译文本，不修改时间戳和天气数据。
+- 支持同一响应多条已识别提示；未知文案保留。85 项离线回放通过，真机待验证。
+
 ## 1.2.2：天气提示中文化
 
 - 将已确认的 Apple 阵雨提示卡标题及时间描述翻译为简体中文，保留 Apple 的预报起止时间与其他数据；不匹配的提示保持原样。

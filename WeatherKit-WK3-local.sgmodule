@@ -1,10 +1,10 @@
 #!name=iRingo WeatherKit WK3
-#!desc=v1.2.2 | 中国大陆 WK3：实况、逐小时/逐日天气、美标 AQI（含昨日对比）、分钟级降水、阵雨提示中文化。
-#!version=1.2.2
+#!desc=v1.2.3 | 中国大陆 WK3：实况、逐小时/逐日天气、美标 AQI（含昨日对比）、分钟级降水、阵雨提示中文化。
+#!version=1.2.3
 #!arguments=nextHourProvider:ColorfulClouds,qWeatherHost:off,qWeatherKey:off,aqiYesterday:true
 #!arguments-desc=nextHourProvider: ColorfulClouds (默认)、QWeather (需私有 Host 和 API Key) 或 WeatherKit (不添加分钟降水)；aqiYesterday: 是否在本机记录并比较昨日美标 AQI。
 [Script]
-iRingo-WK3-Local = type=http-response, pattern=^https:\/\/weatherkit\.apple\.com\/api\/v3\/weather\/, requires-body=1, binary-body-mode=1, engine=webview, timeout=6, script-path=https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/f4201e7e8f6e8864f33fa1fc557015ec843ec140/weatherkit-wk3-compat.js, argument="Storage=Argument&LogLevel=WARN&DataSets=currentWeather,forecastDaily,forecastHourly,airQuality,forecastNextHour&Weather.Replace=CN&Weather.Provider=ColorfulClouds&AirQuality.Comparison.LocalYesterday={{{aqiYesterday}}}&NextHour.Provider={{{nextHourProvider}}}&NextHour.QWeatherHost={{{qWeatherHost}}}&NextHour.QWeatherKey={{{qWeatherKey}}}"
-iRingo-WK3-Availability = type=http-response, pattern=^https:\/\/weatherkit\.apple\.com\/api\/v1\/availability\/, requires-body=1, engine=webview, timeout=5, script-path=https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/f4201e7e8f6e8864f33fa1fc557015ec843ec140/weatherkit-wk3-compat.js, argument="Storage=Argument&LogLevel=WARN&DataSets=forecastNextHour&NextHour.Provider={{{nextHourProvider}}}&NextHour.QWeatherHost={{{qWeatherHost}}}&NextHour.QWeatherKey={{{qWeatherKey}}}"
+iRingo-WK3-Local = type=http-response, pattern=^https:\/\/weatherkit\.apple\.com\/api\/v3\/weather\/, requires-body=1, binary-body-mode=1, engine=webview, timeout=6, script-path=https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/607419d3ad119a2d48890c7627c27abe5f8bf180/weatherkit-wk3-compat.js, argument="Storage=Argument&LogLevel=WARN&DataSets=currentWeather,forecastDaily,forecastHourly,airQuality,forecastNextHour&Weather.Replace=CN&Weather.Provider=ColorfulClouds&AirQuality.Comparison.LocalYesterday={{{aqiYesterday}}}&NextHour.Provider={{{nextHourProvider}}}&NextHour.QWeatherHost={{{qWeatherHost}}}&NextHour.QWeatherKey={{{qWeatherKey}}}"
+iRingo-WK3-Availability = type=http-response, pattern=^https:\/\/weatherkit\.apple\.com\/api\/v1\/availability\/, requires-body=1, engine=webview, timeout=5, script-path=https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/607419d3ad119a2d48890c7627c27abe5f8bf180/weatherkit-wk3-compat.js, argument="Storage=Argument&LogLevel=WARN&DataSets=forecastNextHour&NextHour.Provider={{{nextHourProvider}}}&NextHour.QWeatherHost={{{qWeatherHost}}}&NextHour.QWeatherKey={{{qWeatherKey}}}"
 [MITM]
 hostname = %APPEND% weatherkit.apple.com

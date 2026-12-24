@@ -8,13 +8,13 @@ const prefix = 'iRingo-WK3-Local';
 const moduleText = readFileSync(new URL('./WeatherKit-WK3-local.sgmodule', import.meta.url), 'utf8');
 const rule = moduleText.split('\n').find(line => line.startsWith(prefix+' = '));
 const matcher = new RegExp(rule.match(/pattern=([^,]+)/)[1]);
-const pin = 'f4201e7e8f6e8864f33fa1fc557015ec843ec140/weatherkit-wk3-compat.js';
+const pin = '607419d3ad119a2d48890c7627c27abe5f8bf180/weatherkit-wk3-compat.js';
 const scriptRules = moduleText.split('\n').filter(line=>line.startsWith(prefix+' = ') || line.startsWith('iRingo-WK3-Availability = '));
 assert.equal(scriptRules.length,2);
 for (const line of scriptRules) assert.ok(line.includes('/'+pin+','));
 const script = readFileSync(new URL('./'+pin.split('/')[1], import.meta.url), 'utf8');
 const defaults = Object.fromEntries(moduleText.match(/^#!arguments=(.+)$/m)[1].split(',').map(item=>item.split(':')));
-assert.equal(moduleText.match(/^#!version=(.+)$/m)[1], '1.2.2');
+assert.equal(moduleText.match(/^#!version=(.+)$/m)[1], '1.2.3');
 const argsFor = (name, settings) => moduleText.split('\n').find(line=>line.startsWith(name+' = '))
     .match(/argument="([^"]+)"/)[1].replace(/\{\{\{(\w+)\}\}\}/g, (_, k) => ({...defaults,...settings})[k]);
 const args = argsFor(prefix);
