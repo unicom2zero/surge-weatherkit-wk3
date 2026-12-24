@@ -2,6 +2,11 @@
 
 [Surge 模块长期更新地址](https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/wk3-us-aqi/WeatherKit-WK3-local.sgmodule) · [旧版回滚](https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/08a237c9e6a22651bba4d976792f4be683454788/WeatherKit-WK3-local.sgmodule)
 
+## 1.2.4：补齐缺失的空气质量
+
+- 中国大陆请求了 `airQuality` 但 Apple 响应缺失或明确不可用时，使用通过时间、位置、AQI 标准及污染物校验的彩云美标数据创建产品；原有国标 AQI 替换和昨日对比逻辑保留。
+- 不强制添加未请求的产品；无有效数据时保留原响应。日志用 `AQI:已补齐` 区分新建与替换。100 项离线回放通过，真机显示待验证。
+
 ## 1.2.3：补齐阵雨提示时间句式
 
 - 支持已验证的 until（持续至）和 from/to（开始与结束时间可省略日期标签）阵雨提示。只翻译文本，不修改时间戳和天气数据。
