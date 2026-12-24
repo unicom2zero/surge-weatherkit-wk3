@@ -78,6 +78,23 @@ def patch_minutely(match):
 body, minutely_count = re.subn(rb"    async Minutely\(\) \{.*?^    \}", patch_minutely, body, flags=re.M | re.S)
 if minutely_count != 2:
     raise SystemExit("Expected exactly two provider adapters")
+# Backfill AQI only with validated raw observation metadata. Respect upstream HTTP status.
+for old, new in [
+    (b'async CurrentAirQuality(useUsa = true, forcePrimaryPollutant = true) {', b'async CurrentAirQuality(useUsa = true, forcePrimaryPollutant = true, strictObservation = false) {'),
+    (b'        // \xe5\xbd\xa9\xe4\xba\x91\xe5\x9c\xa8\xe4\xb8\x8d\xe6\x94\xaf\xe6\x8c\x81\xe4\xbd\x8d\xe7\xbd\xae\xe6\x97\xb6 usa \xe6\x8f\x8f\xe8\xbf\xb0\xe4\xb8\xba\xe7\xa9\xba\xe5\xad\x97\xe7\xac\xa6\xe4\xb8\xb2\xe3\x80\x82', b'        // A missing Apple product can only be created from a fresh, same-location observation.\n        if (strictObservation) {\n            const rawAQ = realtime.result?.realtime?.air_quality;\n            const observed = localAQIObservationTime(rawAQ?.obs_time);\n            const now = Math.floor(Date.now() / 1000);\n            const location = realtime.location;\n            if (!Number.isSafeInteger(observed) || observed < now - 2 * 3600 || observed > now + 120 ||\n                !Array.isArray(location) || location.length < 2 ||\n                !Number.isFinite(location[0]) || !Number.isFinite(location[1]) ||\n                Math.abs(location[0] - Number(this.longitude)) > 0.1 ||\n                Math.abs(location[1] - Number(this.latitude)) > 0.1) return failedAirQuality;\n        }\n\n        // \xe5\xbd\xa9\xe4\xba\x91\xe5\x9c\xa8\xe4\xb8\x8d\xe6\x94\xaf\xe6\x8c\x81\xe4\xbd\x8d\xe7\xbd\xae\xe6\x97\xb6 usa \xe6\x8f\x8f\xe8\xbf\xb0\xe4\xb8\xba\xe7\xa9\xba\xe5\xad\x97\xe7\xac\xa6\xe4\xb8\xb2\xe3\x80\x82'),
+]:
+    if body.count(old) != 1:
+        raise SystemExit("Unexpected AQI provider")
+    body = body.replace(old, new)
+start = body.index(b"    async #RealTime() {")
+end = body.index(b"    async Minutely()", start)
+fragment = body[start:end]
+old_fetch = b'await fetch(request).then(response => JSON.parse(response?.body ?? "{}"))'
+new_fetch = b'await fetch(request).then(response => Number(response?.statusCode ?? response?.status) === 200 ? JSON.parse(response?.body ?? "{}") : {})'
+if fragment.count(old_fetch) != 1:
+    raise SystemExit("Unexpected realtime provider fetch")
+body = body[:start] + fragment.replace(old_fetch, new_fetch) + body[end:]
+
 (HERE / "weatherkit-wk3-local.js").write_bytes(
     body + (HERE / "local-entry.js.txt").read_bytes()
 )

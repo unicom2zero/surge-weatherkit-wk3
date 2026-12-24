@@ -5769,7 +5769,7 @@ class ColorfulClouds {
             headers: this.headers,
         };
         try {
-            const body = await fetch(request).then(response => JSON.parse(response?.body ?? "{}"));
+            const body = await fetch(request).then(response => Number(response?.statusCode ?? response?.status) === 200 ? JSON.parse(response?.body ?? "{}") : {});
             switch (body?.status) {
                 case "ok": {
                     switch (body?.result?.realtime?.status) {
@@ -6237,7 +6237,7 @@ class ColorfulClouds {
      * }>}
      * 成功时返回完整空气质量对象；不可用时返回 temporarilyUnavailable 的降级对象。
      */
-    async CurrentAirQuality(useUsa = true, forcePrimaryPollutant = true) {
+    async CurrentAirQuality(useUsa = true, forcePrimaryPollutant = true, strictObservation = false) {
         Console.info("☑️ CurrentAirQuality");
         // 统一失败兜底对象，任一关键步骤失败时直接返回。
         const failedAirQuality = {
@@ -6259,6 +6259,19 @@ class ColorfulClouds {
         if (!realtime.result) {
             Console.error("CurrentAirQuality", "无法获取realtime数据");
             return failedAirQuality;
+        }
+
+        // A missing Apple product can only be created from a fresh, same-location observation.
+        if (strictObservation) {
+            const rawAQ = realtime.result?.realtime?.air_quality;
+            const observed = localAQIObservationTime(rawAQ?.obs_time);
+            const now = Math.floor(Date.now() / 1000);
+            const location = realtime.location;
+            if (!Number.isSafeInteger(observed) || observed < now - 2 * 3600 || observed > now + 120 ||
+                !Array.isArray(location) || location.length < 2 ||
+                !Number.isFinite(location[0]) || !Number.isFinite(location[1]) ||
+                Math.abs(location[0] - Number(this.longitude)) > 0.1 ||
+                Math.abs(location[1] - Number(this.latitude)) > 0.1) return failedAirQuality;
         }
 
         // 彩云在不支持位置时 usa 描述为空字符串。
@@ -12433,24 +12446,42 @@ function localUSYesterday(provider, colorfulClouds, enabled) {
 async function injectLocalUSAQI(original, env, binary = false, settings) {
     const cn = AirQuality.Config.Scales.HJ6332012.weatherKitScale.name;
     const us = AirQuality.Config.Scales.EPA_NowCast.weatherKitScale.name;
-    if (!original?.metadata || !AirQuality.ScaleMatches(original.scale, cn)) return original;
-    const provider = await env.colorfulClouds.CurrentAirQuality(true);
+    // Only fill a physically missing or explicitly unavailable requested product.
+    const backfill = original == null || original.metadata?.temporarilyUnavailable === true;
+    if (!backfill && (!original?.metadata || !AirQuality.ScaleMatches(original.scale, cn))) return original;
+    const provider = await env.colorfulClouds.CurrentAirQuality(true, true, backfill);
     // Preserve the original on any upstream problem. Never relabel a Chinese reading.
     if (!provider?.metadata || provider.metadata.temporarilyUnavailable ||
         !AirQuality.ScaleMatches(provider.scale, us) ||
         !Number.isInteger(provider.index) || provider.index < 0 || provider.index > 500 ||
         !Number.isInteger(provider.categoryIndex) || provider.categoryIndex < 1 || provider.categoryIndex > 6 ||
         !Array.isArray(provider.pollutants) || !provider.pollutants.length) return original;
-    const metadata = { ...original.metadata, ...provider.metadata, providerName: "彩云天气" };
+    const metadata = { ...original?.metadata, ...provider.metadata, providerName: "彩云天气" };
+    let pollutants = provider.pollutants;
+    if (backfill) {
+        // Raw observation freshness and returned location were checked by CurrentAirQuality.
+        const observed = localAQIObservationTime(provider.metadata.reportedTime);
+        const now = Math.floor(Date.now() / 1000);
+        const latitude = Number(env.colorfulClouds.latitude), longitude = Number(env.colorfulClouds.longitude);
+        if (!Number.isSafeInteger(observed) || observed < now - 2 * 3600 || observed > now + 120 ||
+            !Number.isFinite(latitude) || Math.abs(latitude) > 90 || !Number.isFinite(longitude) || Math.abs(longitude) > 180) return original;
+        // Never populate missing sensors with placeholder or negative readings.
+        pollutants = provider.pollutants.filter(p => Number.isFinite(p.amount) && p.amount >= 0 && typeof p.pollutantType === "string");
+        if (!pollutants.length) return original;
+        // The endpoint accepts longitude,latitude; explicitly set the request coordinates.
+        metadata.latitude = latitude;
+        metadata.longitude = longitude;
+        metadata.language = env.colorfulClouds.weatherKitLanguage;
+    }
     if (binary) {
         const asUInt = value => Number.isInteger(value) && value >= 0 && value <= 4294967295;
         const time = typeof metadata.reportedTime === "string"
             ? Math.trunc(Date.parse(metadata.reportedTime) / 1000) : metadata.reportedTime;
         metadata.reportedTime = asUInt(time) ? time :
-            asUInt(original.metadata.reportedTime) ? original.metadata.reportedTime : undefined;
+            asUInt(original?.metadata?.reportedTime) ? original.metadata.reportedTime : undefined;
     }
     return {
-        ...original, ...provider, metadata,
+        ...original, ...provider, metadata, pollutants,
         previousDayComparison: localUSYesterday(provider, env.colorfulClouds, settings?.AirQuality?.Comparison?.LocalYesterday === true),
     };
 }
@@ -12586,7 +12617,8 @@ function localWK3Diagnostic(before, after, binary, url) {
         const a=old.json?.[k], b=fresh.json?.[k];
         if (!b) return labels[k]+":无数据";
         const changed = JSON.stringify(a) !== JSON.stringify(b);
-        return labels[k]+":"+(changed ? "已改写" : "未变化")+"("+pname(a)+"→"+pname(b)+"; "+sample(k,a,b)+")";
+        const state = changed ? (k === "airQuality" && (!a || a.metadata?.temporarilyUnavailable === true) ? "已补齐" : "已改写") : "未变化";
+        return labels[k]+":"+state+"("+pname(a)+"→"+pname(b)+"; "+sample(k,a,b)+")";
     });
     console.log("[WK3 核对] "+fragments.join(" | "));
 }

@@ -30,10 +30,14 @@ weather.result.realtime.air_quality = {obs_time:date, description:{usa:"Moderate
 weather.result.daily=daily;
 weather.result.hourly=hourly;
 
-async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false, winds, missingUSAQI=false, responseText=JSON.stringify(responseJSON), failed=false, status=200, media, minutely, qFixture, settings, providerStatus=200, providerMalicious=false, nativeMinute=false, observedType, observedOffset=0, aqIndex, obsISO, history, aqPoint, clock, appleSlots=[], dayParts=[], additionalUnknown=false, showerCard=false, cardTitle='Showers in your area', cardBody='Showers expected from 12:00 tomorrow to 01:00 星期五.', extraCardBody=null }={}) {
+async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false, winds, missingUSAQI=false, responseText=JSON.stringify(responseJSON), failed=false, status=200, media, minutely, qFixture, settings, providerStatus=200, providerMalicious=false, nativeMinute=false, observedType, observedOffset=0, aqIndex, obsISO, history, aqPoint, clock, appleSlots=[], dayParts=[], additionalUnknown=false, showerCard=false, cardTitle='Showers in your area', cardBody='Showers expected from 12:00 tomorrow to 01:00 星期五.', extraCardBody=null, appleAQI='present', missingObs=false, providerLocation, invalidPollutants=false }={}) {
     const providerResponse = structuredClone(weather);
     if (aqIndex !== undefined) providerResponse.result.realtime.air_quality.aqi.usa = aqIndex;
     if (obsISO != null) providerResponse.result.realtime.air_quality.obs_time = obsISO;
+    if (missingObs) delete providerResponse.result.realtime.air_quality.obs_time;
+    if (providerLocation) providerResponse.location=providerLocation;
+    if (invalidPollutants) for(const k of ['co','no2','so2','o3','pm25','pm10']) providerResponse.result.realtime.air_quality[k]=-1;
+
     if (aqPoint) requestUrl = requestUrl.replace("/30/120?",aqPoint);
     if (missingUSAQI) delete providerResponse.result.realtime.air_quality.aqi.usa;
     if (winds) {
@@ -97,7 +101,10 @@ async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false
         const b = new Builder(4096);
         const h = Ae.Codec.encode("HourlyForecastData", b, {hours:[{unknown26:${JSON.stringify(appleSlots[2]??null)},forecastStart:${epoch},temperature:21,windDirection:120,conditionCode:["CLOUDY"],precipitationAmount:{expected:2.5,minimum:2,maximum:3}}]});
         const d = Ae.Codec.encode("DailyForecastData", b, {days:[{unknown36:${JSON.stringify(appleSlots[1]??null)},forecastStart:${epoch},temperatureMax:29,daytimeForecast:{windDirection:100,unknown30:${JSON.stringify(dayParts[0]??null)}},overnightForecast:{unknown30:${JSON.stringify(dayParts[1]??null)}},restOfDayForecast:{unknown30:${JSON.stringify(dayParts[2]??null)}},conditionCode:["CLOUDY"]}]});
-        const a = Ae.Codec.encode("AirQuality", b, { index: 31, scale:"HJ6332012", metadata:{providerName:"Apple",temporarilyUnavailable:false}, pollutants:[] });
+        const aqFixture=${JSON.stringify(appleAQI)};
+        const a=aqFixture==='absent'?0:Ae.Codec.encode("AirQuality",b,aqFixture==='unavailable'?
+            {metadata:{providerName:"Apple",temporarilyUnavailable:true},pollutants:[]}:
+            {index:31,scale:"HJ6332012",metadata:{providerName:"Apple",temporarilyUnavailable:false},pollutants:[]});
         let c;
         if (${additionalUnknown}) {
             const n = Ae.Schema.tables.CurrentWeatherData.length;
@@ -128,7 +135,7 @@ async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false
         }
         if(card){b.startObject(16);b.addFieldOffset(15,card,0);} else Ae.Weather.startWeather(b);
         if (n) Ae.Weather.addForecastNextHour(b,n);
-        Ae.Weather.addAirQuality(b,a);
+        if(a) Ae.Weather.addAirQuality(b,a);
         Ae.Weather.addForecastDaily(b,d);
         Ae.Weather.addForecastHourly(b,h);
         Ae.Weather.addCurrentWeather(b,c);
@@ -143,10 +150,11 @@ async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false
         const root=d.getUint32(0,true), card=ptr(field(root,15)), items=ptr(field(card,2)), event=ptr(items+4+4*index);
         return [str(ptr(field(event,3))),str(ptr(field(event,4))),d.getUint32(field(event,1),true),d.getUint32(field(event,2),true)];
     };
+    globalThis.readSelected = bytes => WeatherKit3.decodeWithReport(new ByteBuffer(new Uint8Array(bytes)),["airQuality","currentWeather"]);
     globalThis.readWK3 = bytes => {
         const root = Ae.Weather.getRootAsWeather(new ByteBuffer(new Uint8Array(bytes)));
         const wk3=Ae.Codec.decode("Weather",root);
-        return { partSlots:["daytimeForecast","overnightForecast","restOfDayForecast"].map(key=>wk3.forecastDaily?.days?.[0]?.[key]?.unknown30), appleSlots:[wk3.currentWeather?.unknown34,wk3.forecastDaily?.days?.[0]?.unknown36,wk3.forecastHourly?.hours?.[0]?.unknown26], temperature:wk3.currentWeather?.temperature, airQuality:wk3.airQuality?.index, yesterday:wk3.airQuality?.previousDayComparison, minute:wk3.forecastNextHour, scale:wk3.airQuality?.scale, provider:wk3.airQuality?.metadata?.providerName, category:wk3.airQuality?.categoryIndex,
+        return { partSlots:["daytimeForecast","overnightForecast","restOfDayForecast"].map(key=>wk3.forecastDaily?.days?.[0]?.[key]?.unknown30), appleSlots:[wk3.currentWeather?.unknown34,wk3.forecastDaily?.days?.[0]?.unknown36,wk3.forecastHourly?.hours?.[0]?.unknown26], temperature:wk3.currentWeather?.temperature, airQuality:wk3.airQuality?.index, yesterday:wk3.airQuality?.previousDayComparison, minute:wk3.forecastNextHour, scale:wk3.airQuality?.scale, provider:wk3.airQuality?.metadata?.providerName, category:wk3.airQuality?.categoryIndex, aqMetadata:wk3.airQuality?.metadata, aqPollutants:wk3.airQuality?.pollutants,
             windNow:wk3.currentWeather?.windDirection, windHourly:wk3.forecastHourly?.hours?.[0]?.windDirection,
             windDaily:wk3.forecastDaily?.days?.[0]?.daytimeForecast?.windDirection,
             condition:wk3.currentWeather?.conditionCode?.[0], daily:wk3.forecastDaily?.days?.[0]?.temperatureMax,
@@ -630,4 +638,70 @@ test('shared title with unrecognized card is preserved fail-closed',async()=>{
     assert.deepEqual(Array.from(scope.readSlot15(result.body,0)),['Showers in your area','Showers expected until 15:00.',1798084800,1798131600]);
     assert.deepEqual(Array.from(scope.readSlot15(result.body,1)),['Showers in your area','Unrecognized shower message.',1798088400,1798135200]);
     assert.doesNotMatch(JSON.stringify(logs),/中文化阵雨卡片/);
+});
+
+const aqMissingJSON=JSON.stringify({currentWeather:responseJSON.currentWeather,weatherAlerts:responseJSON.weatherAlerts});
+const aqBackfillURL=aqiURL;
+const aqClock=Date.parse('2026-12-24T22:02:00+08:00');
+const aqFresh=new Date(aqClock-5*60000).toISOString();
+const aqBackfill=(opts={})=>run({requestUrl:aqBackfillURL,appleAQI:'absent',responseText:aqMissingJSON,clock:aqClock,obsISO:aqFresh,...opts});
+for(const binary of [false,true]) test('fills requested physically absent AQI from valid provider '+(binary?'FlatBuffer':'JSON'),async()=>{
+    const {result,logs,scope}=await aqBackfill({binary});
+    assert.ok(result.body,JSON.stringify(logs));
+    const p=binary?scope.readWK3(result.body):JSON.parse(result.body).airQuality;
+    assert.equal(binary?p.airQuality:p.index,87);
+    assert.equal(p.scale,'EPA_NowCast');
+    const m=binary?p.aqMetadata:p.metadata;
+    assert.equal(m.providerName,'彩云天气');
+    assert.equal(m.latitude,30);
+    assert.equal(m.longitude,120);
+    assert.equal(binary?m.reportedTime:Date.parse(m.reportedTime)/1000,Date.parse(aqFresh)/1000);
+    assert.ok((binary?p.aqPollutants:p.pollutants).length);
+    assert.match(logs.flat().join(' '),/AQI:已补齐/);
+});
+test('fills explicitly unavailable AQI placeholder in both encodings',async()=>{
+    for(const binary of [false,true]){
+        const {result,scope}=await aqBackfill({binary,appleAQI:'unavailable',responseText:JSON.stringify({...responseJSON,airQuality:{metadata:{temporarilyUnavailable:true},pollutants:[]}})});
+        const p=binary?scope.readWK3(result.body):JSON.parse(result.body).airQuality;
+        assert.equal(binary?p.airQuality:p.index,87);
+    }
+});
+for(const [label,input] of [
+    ['missing observation time',{missingObs:true}],
+    ['stale observation time',{obsISO:new Date(aqClock-3*3600000).toISOString()}],
+    ['future timestamp',{obsISO:new Date(aqClock+3600000).toISOString()}],
+    ['wrong location',{providerLocation:[121,31]}],
+    ['missing US reading',{missingUSAQI:true}],
+    ['all pollutants invalid',{invalidPollutants:true}],
+    ['provider error',{failed:true}],
+    ['provider non-200',{providerStatus:503}],
+    ['malformed payload',{providerMalicious:true}],
+]){
+    test('no backfill on '+label+' in either encoding',async()=>{
+        for(const binary of [false,true]){
+            const {result,logs}=await aqBackfill({binary,...input});
+            assert.deepEqual(Object.keys(result),[],JSON.stringify(logs));
+            assert.match(logs.flat().join(' '),/AQI:无数据/);
+        }
+    });
+}
+test('does not inject an unrequested AQI product',async()=>{
+    for(const binary of [false,true]){
+        const {result,scope}=await aqBackfill({binary,requestUrl:url});
+        const p=binary?scope.readWK3(result.body):JSON.parse(result.body);
+        assert.equal(p.airQuality,undefined);
+    }
+});
+test('new AQI root coexists with preserved and translated slot 15',async()=>{
+    const {result,scope,logs}=await aqBackfill({binary:true,showerCard:true,cardBody:'Showers expected until 01:00 tomorrow.'});
+    const data=scope.readSelected(result.body);
+    assert.equal(data.failures.length,0);
+    assert.equal(data.json.airQuality.index,87);
+    assert.deepEqual(Array.from(scope.readSlot15(result.body)),['附近有阵雨','预计阵雨持续至明天01:00。',1798084800,1798131600]);
+    assert.equal(data.json.currentWeather.temperature,20);
+    assert.match(logs.flat().join(' '),/AQI:已补齐/);
+});
+test('zero US AQI is a valid reading when fresh and supported',async()=>{
+    const {result}=await aqBackfill({aqIndex:0});
+    assert.equal(JSON.parse(result.body).airQuality.index,0);
 });
