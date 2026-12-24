@@ -30,7 +30,7 @@ weather.result.realtime.air_quality = {obs_time:date, description:{usa:"Moderate
 weather.result.daily=daily;
 weather.result.hourly=hourly;
 
-async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false, winds, missingUSAQI=false, responseText=JSON.stringify(responseJSON), failed=false, status=200, media, minutely, qFixture, settings, providerStatus=200, providerMalicious=false, nativeMinute=false, observedType, observedOffset=0, aqIndex, obsISO, history, aqPoint, clock, appleSlots=[], dayParts=[], additionalUnknown=false }={}) {
+async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false, winds, missingUSAQI=false, responseText=JSON.stringify(responseJSON), failed=false, status=200, media, minutely, qFixture, settings, providerStatus=200, providerMalicious=false, nativeMinute=false, observedType, observedOffset=0, aqIndex, obsISO, history, aqPoint, clock, appleSlots=[], dayParts=[], additionalUnknown=false, showerCard=false, cardTitle='Showers in your area', cardBody='Showers expected from 12:00 tomorrow to 01:00 星期五.' }={}) {
     const providerResponse = structuredClone(weather);
     if (aqIndex !== undefined) providerResponse.result.realtime.air_quality.aqi.usa = aqIndex;
     if (obsISO != null) providerResponse.result.realtime.air_quality.obs_time = obsISO;
@@ -110,7 +110,16 @@ async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false
             forecastStart:${stamp}, forecastEnd:${stamp + 3600},
             minutes:[{startTime:${stamp},precipitationIntensity:1}],
         }) : 0;
-        Ae.Weather.startWeather(b);
+        let card=0;
+        if (${showerCard}) {
+            const title=b.createString(${JSON.stringify(cardTitle)}), description=b.createString(${JSON.stringify(cardBody)});
+            const lang=b.createString("zh-CN");
+            b.startObject(7);b.addFieldOffset(3,title,0);b.addFieldOffset(4,description,0);
+            b.addFieldInt32(1,1798084800,0); b.addFieldInt32(2,1798131600,0); const event=b.endObject();
+            b.startVector(4,1,4);b.addOffset(event);const events=b.endVector();
+            b.startObject(3);b.addFieldOffset(1,lang,0);b.addFieldOffset(2,events,0);card=b.endObject();
+        }
+        if(card){b.startObject(16);b.addFieldOffset(15,card,0);} else Ae.Weather.startWeather(b);
         if (n) Ae.Weather.addForecastNextHour(b,n);
         Ae.Weather.addAirQuality(b,a);
         Ae.Weather.addForecastDaily(b,d);
@@ -120,7 +129,14 @@ async function run({ requestUrl=url, binary=false, jsonBytes=false, broken=false
         $response.body = b.asUint8Array().slice();
     }`) : jsonBytes ? '$response.body = new TextEncoder().encode($response.body);\n' : '';
     const marker = '/***************** Local WK3 entry (November 2026) *****************/';
-    const expose = `globalThis.readWK3 = bytes => {
+    const expose = `globalThis.readSlot15 = bytes => {
+        const a=new Uint8Array(bytes), d=new DataView(a.buffer,a.byteOffset,a.byteLength);
+        const field=(p,i)=>{const v=p-d.getInt32(p,true);return (4+i*2>=d.getUint16(v,true))?0:p+d.getUint16(v+4+i*2,true);};
+        const ptr=p=>p+d.getUint32(p,true), str=p=>new TextDecoder().decode(a.slice(p+4,p+4+d.getUint32(p,true)));
+        const root=d.getUint32(0,true), card=ptr(field(root,15)), items=ptr(field(card,2)), event=ptr(items+4);
+        return [str(ptr(field(event,3))),str(ptr(field(event,4))),d.getUint32(field(event,1),true),d.getUint32(field(event,2),true)];
+    };
+    globalThis.readWK3 = bytes => {
         const root = Ae.Weather.getRootAsWeather(new ByteBuffer(new Uint8Array(bytes)));
         const wk3=Ae.Codec.decode("Weather",root);
         return { partSlots:["daytimeForecast","overnightForecast","restOfDayForecast"].map(key=>wk3.forecastDaily?.days?.[0]?.[key]?.unknown30), appleSlots:[wk3.currentWeather?.unknown34,wk3.forecastDaily?.days?.[0]?.unknown36,wk3.forecastHourly?.hours?.[0]?.unknown26], temperature:wk3.currentWeather?.temperature, airQuality:wk3.airQuality?.index, yesterday:wk3.airQuality?.previousDayComparison, minute:wk3.forecastNextHour, scale:wk3.airQuality?.scale, provider:wk3.airQuality?.metadata?.providerName, category:wk3.airQuality?.categoryIndex,
@@ -542,4 +558,35 @@ test('WK3 hourly reordering preserves only the matching original byte', async()=
         {forecastStart:300,temperature:30},
         {forecastStart:100,temperature:28,unknown26:0},
     ]);
+});
+
+
+test('verified slot 15 shower card translates and retains Apple times after weather rewrite',async()=>{
+    const {result,scope,logs}=await run({binary:true,showerCard:true});
+    assert.deepEqual(Array.from(scope.readSlot15(result.body)),["附近有阵雨","预计明天12:00至星期五01:00有阵雨。",1798084800,1798131600]);
+    assert.match(JSON.stringify(logs),/中文化阵雨卡片 1 条/);
+});
+test('unknown weather card remains untouched',async()=>{
+    const {result,scope,logs}=await run({binary:true,showerCard:true,cardTitle:"Snow in your area"});
+    assert.deepEqual(Array.from(scope.readSlot15(result.body)),["Snow in your area","Showers expected from 12:00 tomorrow to 01:00 星期五.",1798084800,1798131600]);
+    assert.doesNotMatch(JSON.stringify(logs),/中文化阵雨卡片/);
+});
+test('slot 15 translation alone works without requested injectable product',async()=>{
+    const {result,scope,providers}=await run({binary:true,showerCard:true,requestUrl:url.replace("currentWeather,weatherAlerts","forecastHighlights")});
+    assert.deepEqual(Array.from(scope.readSlot15(result.body)),["附近有阵雨","预计明天12:00至星期五01:00有阵雨。",1798084800,1798131600]);
+    assert.deepEqual(providers,[]);
+});
+
+test('slot 15 notice is preserved for non-Simplified-Chinese locale',async()=>{
+    for(const locale of ['en-US','zh-Hant-TW']){
+        const {result,scope,logs}=await run({binary:true,showerCard:true,requestUrl:url.replace('zh-Hans-CN',locale)+'&country=CN'});
+        assert.deepEqual(Array.from(scope.readSlot15(result.body ?? scope.$response.body)),['Showers in your area','Showers expected from 12:00 tomorrow to 01:00 星期五.',1798084800,1798131600]);
+        assert.doesNotMatch(JSON.stringify(logs),/中文化阵雨卡片/);
+    }
+});
+test('unrecognized shower wording is preserved instead of guessing times',async()=>{
+    const cardBody='Showers expected from 12:00 someday to 01:00 星期五.';
+    const {result,scope,logs}=await run({binary:true,showerCard:true,cardBody});
+    assert.deepEqual(Array.from(scope.readSlot15(result.body)),['Showers in your area',cardBody,1798084800,1798131600]);
+    assert.doesNotMatch(JSON.stringify(logs),/中文化阵雨卡片/);
 });

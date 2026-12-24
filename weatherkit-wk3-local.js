@@ -12583,6 +12583,75 @@ function localWK3Diagnostic(before, after, binary, url) {
     console.log("[WK3 核对] "+fragments.join(" | "));
 }
 
+// Translate only the verified Chinese-locale Apple shower card in WK3 root #15.
+// In-place string replacement on a copy: no offsets, table sizes, times or other fields change.
+function localWK3TranslateShowerCard(raw, locale) {
+    if (!/^zh(?:-|$)/i.test(locale) || /(?:-Hant|-TW|-HK|-MO)(?:-|$)/i.test(locale)) return {body:raw,count:0};
+    try {
+        const bytes=ArrayBuffer.isView(raw) ? new Uint8Array(raw.buffer,raw.byteOffset,raw.byteLength) : new Uint8Array(raw);
+        const d=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+        const ok=(p,n)=>Number.isSafeInteger(p)&&p>=0&&p+n<=bytes.length;
+        const u16=p=>d.getUint16(p,true), u32=p=>d.getUint32(p,true);
+        const tbl=(p)=>{
+            if(!ok(p,4))return null;
+            const v=p-d.getInt32(p,true);
+            if(!ok(v,4))return null;
+            const n=u16(v),size=u16(v+2);
+            if(n<4||n%2||n>256||size<4||!ok(v,n)||!ok(p,size))return null;
+            return {p,v,n,size};
+        };
+        const field=(t,id)=>{
+            if(!t||4+id*2+2>t.n)return null;
+            const o=u16(t.v+4+id*2);
+            return o>=4&&o+4<=t.size?t.p+o:null;
+        };
+        const offset=(p)=>{
+            if(p===null||!ok(p,4))return null;
+            const k=u32(p);
+            return k>=4&&ok(p+k,4)?p+k:null;
+        };
+        const string=(p)=>{
+            if(p===null||!ok(p,4))return null;
+            const n=u32(p);
+            if(!n||n>512||!ok(p+4,n+1)||bytes[p+4+n]!==0)return null;
+            return {p,n,text:new TextDecoder("utf-8",{fatal:true}).decode(bytes.subarray(p+4,p+4+n))};
+        };
+        const root=tbl(u32(0)), product=tbl(offset(field(root,15)));
+        if(!product)return {body:raw,count:0};
+        const lang=string(offset(field(product,1)));
+        if(!lang||!/^zh(?:-|$)/i.test(lang.text))return {body:raw,count:0};
+        const vec=offset(field(product,2));
+        if(vec===null)return {body:raw,count:0};
+        const n=u32(vec);
+        if(n>32||!ok(vec+4,n*4))return {body:raw,count:0};
+        const edits=[];
+        const days={today:"今天",tomorrow:"明天",Monday:"星期一",Tuesday:"星期二",Wednesday:"星期三",Thursday:"星期四",Friday:"星期五",Saturday:"星期六",Sunday:"星期日"};
+        const day=s=>days[s]||(/^星期[一二三四五六日天]$/.test(s)?s:null);
+        for(let i=0;i<n;i++){
+            const event=tbl(offset(vec+4+i*4));
+            const title=string(offset(field(event,3))),body=string(offset(field(event,4)));
+            if(!title||!body||title.text!=="Showers in your area")continue;
+            const m=/^Showers expected from (\d{1,2}:\d{2}) ([A-Za-z]+|星期[一二三四五六日天]) to (\d{1,2}:\d{2}) ([A-Za-z]+|星期[一二三四五六日天])\.$/.exec(body.text);
+            if(!m||!day(m[2])||!day(m[4]))continue;
+            const titleBytes=new TextEncoder().encode("附近有阵雨");
+            const bodyBytes=new TextEncoder().encode("预计"+day(m[2])+m[1]+"至"+day(m[4])+m[3]+"有阵雨。");
+            if(titleBytes.length>title.n||bodyBytes.length>body.n)continue;
+            edits.push({string:title,data:titleBytes},{string:body,data:bodyBytes});
+        }
+        if(!edits.length)return {body:raw,count:0};
+        const out=bytes.slice(),view=new DataView(out.buffer);
+        // Validate all edits before touching the output. Overlapping/shared fields are rejected.
+        const ranges=edits.map(x=>[x.string.p,x.string.p+4+x.string.n+1]).sort((a,b)=>a[0]-b[0]);
+        if(ranges.some((x,i)=>i&&x[0]<ranges[i-1][1]))return {body:raw,count:0};
+        for(const e of edits){
+            view.setUint32(e.string.p,e.data.length,true);
+            out.fill(0,e.string.p+4,e.string.p+4+e.string.n+1);
+            out.set(e.data,e.string.p+4);
+        }
+        return {body:out,count:edits.length/2};
+    } catch (_) { return {body:raw,count:0}; }
+}
+
 (async () => {
     const req = $request;
     const original = $response;
@@ -12631,7 +12700,14 @@ function localWK3Diagnostic(before, after, binary, url) {
         output = { headers, body: JSON.stringify([...apple, localMinuteProduct]) };
         console.log("[WK3 核对] 可用性:已补分钟降水");
     } else output = await Response(req, candidate);
-    const result = output.body;
+    let result = output.body;
+    if (isWeather && wasBinary) {
+        const translated=localWK3TranslateShowerCard(result ?? before, params[1]);
+        if (translated.count) {
+            result=translated.body;
+            console.log("[WK3 提示] 中文化阵雨卡片 "+translated.count+" 条");
+        }
+    }
     const changed = result != null && !sameBody(result, before) &&
         (wasBinary ? (result instanceof ArrayBuffer || ArrayBuffer.isView(result)) : typeof result === "string");
     // The diagnostic must never interfere with the response path.
