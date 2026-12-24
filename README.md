@@ -1,6 +1,12 @@
-# iRingo WeatherKit WK3 美国 AQI 诊断版
+# iRingo WeatherKit WK3
 
 [Surge 模块长期更新地址](https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/wk3-us-aqi/WeatherKit-WK3-local.sgmodule) · [旧版回滚](https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/08a237c9e6a22651bba4d976792f4be683454788/WeatherKit-WK3-local.sgmodule)
+
+## 1.2.2：天气提示中文化
+
+- 将已确认的 Apple 阵雨提示卡标题及时间描述翻译为简体中文，保留 Apple 的预报起止时间与其他数据；不匹配的提示保持原样。
+- 保留美标 AQI、昨日 AQI 对比、天气和分钟降水功能。名称简化，版本及功能列于模块描述；安装链接不变。
+- 76 项离线回放通过；真机阵雨提示显示仍待验证。
 
 ## 1.2.1：WK3 预报字段兼容
 
