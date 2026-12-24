@@ -2,6 +2,11 @@
 
 [Surge 模块长期更新地址](https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/wk3-us-aqi/WeatherKit-WK3-local.sgmodule) · [旧版回滚](https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/08a237c9e6a22651bba4d976792f4be683454788/WeatherKit-WK3-local.sgmodule)
 
+## 1.2.5：兼容彩云实际 AQI 接口格式
+
+- 按彩云 v2.6 文档校验响应的纬度、经度顺序；当实况未提供单独观测时间但服务器实时响应时间有效时，允许使用供应商返回的 AQI，仅将该时间作为报告时间，不用于昨日观测对比。
+- 补齐与替换共用 AQI 编码结构；不填造浓度、读数或历史记录。增加无数据原因日志。107 项回放通过，真机待验证。
+
 ## 1.2.4：补齐缺失的空气质量
 
 - 中国大陆请求了 `airQuality` 但 Apple 响应缺失或明确不可用时，使用通过时间、位置、AQI 标准及污染物校验的彩云美标数据创建产品；原有国标 AQI 替换和昨日对比逻辑保留。
