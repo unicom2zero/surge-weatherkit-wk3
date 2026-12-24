@@ -12634,29 +12634,61 @@ function localWK3TranslateShowerCard(raw, locale) {
         if(n>32||!ok(vec+4,n*4))return {body:raw,count:0};
         const edits=[];
         const days={today:"今天",tomorrow:"明天",Monday:"星期一",Tuesday:"星期二",Wednesday:"星期三",Thursday:"星期四",Friday:"星期五",Saturday:"星期六",Sunday:"星期日"};
-        const day=s=>days[s]||(/^星期[一二三四五六日天]$/.test(s)?s:null);
+        const day=s=>s===undefined?"":(days[s]||(/^星期[一二三四五六日天]$/.test(s)?s:null));
+        const time=(t,d)=>{
+            const label=day(d);
+            const [h,m]=t.split(":").map(Number);
+            return label!==null&&h<=23&&m<=59?label+t:null;
+        };
+        const translatedBody=text=>{
+            // Only the verified Apple shower notice templates; missing day labels stay missing.
+            const range=/^Showers expected from (\d{1,2}:\d{2})(?: ([A-Za-z]+|星期[一二三四五六日天]))? to (\d{1,2}:\d{2})(?: ([A-Za-z]+|星期[一二三四五六日天]))?\.$/.exec(text);
+            if(range){
+                const start=time(range[1],range[2]),end=time(range[3],range[4]);
+                return start&&end?"预计"+start+"至"+end+"有阵雨。":null;
+            }
+            const until=/^Showers expected until (\d{1,2}:\d{2})(?: ([A-Za-z]+|星期[一二三四五六日天]))?\.$/.exec(text);
+            if(until){
+                const end=time(until[1],until[2]);
+                return end?"预计阵雨持续至"+end+"。":null;
+            }
+            return null;
+        };
+        const unchanged=new Set();
+        let count=0;
         for(let i=0;i<n;i++){
             const event=tbl(offset(vec+4+i*4));
             const title=string(offset(field(event,3))),body=string(offset(field(event,4)));
-            if(!title||!body||title.text!=="Showers in your area")continue;
-            const m=/^Showers expected from (\d{1,2}:\d{2}) ([A-Za-z]+|星期[一二三四五六日天]) to (\d{1,2}:\d{2}) ([A-Za-z]+|星期[一二三四五六日天])\.$/.exec(body.text);
-            if(!m||!day(m[2])||!day(m[4]))continue;
+            const translation=title?.text==="Showers in your area"&&body?translatedBody(body.text):null;
             const titleBytes=new TextEncoder().encode("附近有阵雨");
-            const bodyBytes=new TextEncoder().encode("预计"+day(m[2])+m[1]+"至"+day(m[4])+m[3]+"有阵雨。");
-            if(titleBytes.length>title.n||bodyBytes.length>body.n)continue;
+            const bodyBytes=translation?new TextEncoder().encode(translation):null;
+            if(!title||!body||!bodyBytes||titleBytes.length>title.n||bodyBytes.length>body.n){
+                if(title)unchanged.add(title.p);
+                if(body)unchanged.add(body.p);
+                continue;
+            }
             edits.push({string:title,data:titleBytes},{string:body,data:bodyBytes});
+            count++;
         }
-        if(!edits.length)return {body:raw,count:0};
-        const out=bytes.slice(),view=new DataView(out.buffer);
-        // Validate all edits before touching the output. Overlapping/shared fields are rejected.
-        const ranges=edits.map(x=>[x.string.p,x.string.p+4+x.string.n+1]).sort((a,b)=>a[0]-b[0]);
-        if(ranges.some((x,i)=>i&&x[0]<ranges[i-1][1]))return {body:raw,count:0};
+        if(!edits.length||edits.some(e=>unchanged.has(e.string.p)))return {body:raw,count:0};
+        // Identical shared strings may be edited once; conflicting edits remain untouched.
+        const unique=new Map();
         for(const e of edits){
+            const prior=unique.get(e.string.p);
+            if(prior&&(prior.data.length!==e.data.length||!prior.data.every((v,i)=>v===e.data[i])))return {body:raw,count:0};
+            unique.set(e.string.p,e);
+        }
+        const distinct=[...unique.values()];
+        const out=bytes.slice(),view=new DataView(out.buffer);
+        // Validate all edits before touching the output. Overlapping fields are rejected.
+        const ranges=distinct.map(x=>[x.string.p,x.string.p+4+x.string.n+1]).sort((a,b)=>a[0]-b[0]);
+        if(ranges.some((x,i)=>i&&x[0]<ranges[i-1][1]))return {body:raw,count:0};
+        for(const e of distinct){
             view.setUint32(e.string.p,e.data.length,true);
             out.fill(0,e.string.p+4,e.string.p+4+e.string.n+1);
             out.set(e.data,e.string.p+4);
         }
-        return {body:out,count:edits.length/2};
+        return {body:out,count};
     } catch (_) { return {body:raw,count:0}; }
 }
 
