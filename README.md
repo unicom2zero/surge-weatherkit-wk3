@@ -2,6 +2,11 @@
 
 [Surge 模块长期更新地址](https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/wk3-us-aqi/WeatherKit-WK3-local.sgmodule) · [旧版回滚](https://raw.githubusercontent.com/unicom2zero/surge-weatherkit-wk3/08a237c9e6a22651bba4d976792f4be683454788/WeatherKit-WK3-local.sgmodule)
 
+## 1.2.6：昨日 AQI 缺失诊断
+
+- 保留原有昨日同点、同小时及真实观测时间的匹配规则和缓存键。新增 `[WK3 昨日 AQI v1.2.6]` 日志，区分参数关闭、观测时间问题、缓存读取/写入异常、无历史/无同点/无昨日同小时记录与匹配成功。
+- 日志只输出记录计数、小时及结果，不输出坐标、地点标识或历史 AQI 值；不增加请求，不虚构历史。112 项离线回放通过，真机缓存状态待核对。
+
 ## 1.2.5：兼容彩云实际 AQI 接口格式
 
 - 按彩云 v2.6 文档校验响应的纬度、经度顺序；当实况未提供单独观测时间但服务器实时响应时间有效时，允许使用供应商返回的 AQI，仅将该时间作为报告时间，不用于昨日观测对比。

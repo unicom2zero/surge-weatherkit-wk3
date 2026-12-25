@@ -8,13 +8,13 @@ const prefix = 'iRingo-WK3-Local';
 const moduleText = readFileSync(new URL('./WeatherKit-WK3-local.sgmodule', import.meta.url), 'utf8');
 const rule = moduleText.split('\n').find(line => line.startsWith(prefix+' = '));
 const matcher = new RegExp(rule.match(/pattern=([^,]+)/)[1]);
-const pin = '42ea256f84f955741aca15ec6cc1efe63f91e40f/weatherkit-wk3-compat.js';
+const pin = 'a8c5ea9dc0e9b47b7b877b9710970b761b2b26fd/weatherkit-wk3-compat.js';
 const scriptRules = moduleText.split('\n').filter(line=>line.startsWith(prefix+' = ') || line.startsWith('iRingo-WK3-Availability = '));
 assert.equal(scriptRules.length,2);
 for (const line of scriptRules) assert.ok(line.includes('/'+pin+','));
 const script = readFileSync(new URL('./'+pin.split('/')[1], import.meta.url), 'utf8');
 const defaults = Object.fromEntries(moduleText.match(/^#!arguments=(.+)$/m)[1].split(',').map(item=>item.split(':')));
-assert.equal(moduleText.match(/^#!version=(.+)$/m)[1], '1.2.5');
+assert.equal(moduleText.match(/^#!version=(.+)$/m)[1], '1.2.6');
 const argsFor = (name, settings) => moduleText.split('\n').find(line=>line.startsWith(name+' = '))
     .match(/argument="([^"]+)"/)[1].replace(/\{\{\{(\w+)\}\}\}/g, (_, k) => ({...defaults,...settings})[k]);
 const args = argsFor(prefix);
@@ -537,6 +537,53 @@ test('cache read failure never interrupts today’s AQI',async()=>{
     const r=await runAQ({read:k=>{if(k.includes('US-AQI'))throw Error();return null;},write:()=>false},timeToday,80);
     assert.equal(jsonAQ(r).index,80);
     assert.equal(jsonAQ(r).previousDayComparison,'UNKNOWN');
+});
+
+const aqiHistoryLog = r => r.logs.flat().find(x=>String(x).includes('[WK3 昨日 AQI v1.2.6]'));
+test('yesterday diagnostics distinguish cold cache and successful storage without exposing location',async()=>{
+    const h=persistent();
+    const r=await runAQ(h,timeToday,87);
+    assert.match(aqiHistoryLog(r),/缓存=空；有效记录=0；同点记录=0；昨日同小时记录=0；观测小时=12时；写入=成功；无有效历史样本/);
+    assert.doesNotMatch(aqiHistoryLog(r),/https?:|[a-f0-9]{16}|30\.000|120\.000/);
+});
+test('yesterday diagnostics distinguish wrong point and hour, without borrowing data',async()=>{
+    const h=persistent();
+    await runAQ(h,timeYesterday,130,{aqPoint:'/31/120?'});
+    const r=await runAQ(h,timeToday,40);
+    assert.match(aqiHistoryLog(r),/同点记录=0；昨日同小时记录=1.*无同点历史样本/);
+    const s=await runAQ(h,timeToday+3600000,40);
+    assert.match(aqiHistoryLog(s),/同点记录=1；昨日同小时记录=0.*无昨日同小时样本/);
+    assert.equal(jsonAQ(s).previousDayComparison,'UNKNOWN');
+});
+test('yesterday diagnostics distinguish date and point intersection and report match',async()=>{
+    const h=persistent();
+    await runAQ(h,timeYesterday,130,{aqPoint:'/31/120?'});
+    await runAQ(h,timeToday-3600000,65);
+    const r=await runAQ(h,timeToday,40);
+    assert.match(aqiHistoryLog(r),/同点记录=1；昨日同小时记录=1.*昨日同小时样本与地点不匹配/);
+    assert.equal(jsonAQ(r).previousDayComparison,'UNKNOWN');
+    const match=persistent();
+    await runAQ(match,timeYesterday,130);
+    const success=await runAQ(match,timeToday,40,{binary:true});
+    assert.match(aqiHistoryLog(success),/匹配成功/);
+    assert.equal(success.scope.readWK3(success.result.body).yesterday,'BETTER');
+});
+test('yesterday diagnostics distinguish disabled comparison and invalid time',async()=>{
+    const h=persistent();
+    assert.match(aqiHistoryLog(await runAQ(h,timeToday,90,{settings:{aqiYesterday:'false'}})),/参数未开启/);
+    assert.match(aqiHistoryLog(await runAQ(h,timeToday,90,{obsISO:'n/a'})),/观测时间缺失、过期或异常/);
+    assert.equal(storedRows(h).length,0);
+});
+test('yesterday diagnostics distinguish read and write errors, retaining current AQI',async()=>{
+    const badRead={read:k=>{if(k.includes('US-AQI'))throw Error();return null;},write:()=>false};
+    const read=await runAQ(badRead,timeToday,80);
+    assert.match(aqiHistoryLog(read),/缓存读取异常/);
+    const write=await runAQ({read:()=>null,write:()=>false},timeToday,80);
+    assert.match(aqiHistoryLog(write),/写入=未确认成功/);
+    const malformed=await runAQ({read:k=>k.includes('US-AQI')?'not json':null,write:()=>true},timeToday,80);
+    assert.match(aqiHistoryLog(malformed),/缓存=格式异常/);
+    assert.equal(jsonAQ(read).index,80);
+    assert.equal(jsonAQ(write).index,80);
 });
 
 test('WK3 compatibility: the three known byte fields survive rewriting, including 0 and >127', async()=>{
