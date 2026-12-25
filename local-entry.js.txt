@@ -44,13 +44,18 @@ const localAQIObservationTime = value => {
 // China is UTC+8 without DST, so subtracting 24 hourly buckets is the same local hour.
 function localUSYesterday(provider, colorfulClouds, enabled) {
     const {UNKNOWN} = AirQuality.Config.CompareCategoryIndexes;
-    if (!enabled || typeof $persistentStore === "undefined") return UNKNOWN;
+    const log = message => console.log("[WK3 昨日 AQI v1.2.6] " + message);
+    const unknown = reason => { log(reason); return UNKNOWN; };
+    if (!enabled) return unknown("昨日对比参数未开启");
+    if (typeof $persistentStore === "undefined") return unknown("持久缓存接口不可用");
     const now = Math.floor(Date.now() / 1000);
     const observed = localAQIObservationTime(provider?.metadata?.reportedTime);
     const lat = Number(colorfulClouds?.latitude), lon = Number(colorfulClouds?.longitude);
     if (colorfulClouds?.latitude == null || colorfulClouds?.longitude == null ||
-        !Number.isFinite(lat) || Math.abs(lat) > 90 || !Number.isFinite(lon) || Math.abs(lon) > 180 ||
-        !Number.isFinite(observed) || observed < now - 2 * 3600 || observed > now + 120) return UNKNOWN;
+        !Number.isFinite(lat) || Math.abs(lat) > 90 || !Number.isFinite(lon) || Math.abs(lon) > 180)
+        return unknown("地点信息无效");
+    if (!Number.isFinite(observed) || observed < now - 2 * 3600 || observed > now + 120)
+        return unknown("观测时间缺失、过期或异常");
     // Match the same point area (~110 m) without keeping a raw URL or precise coordinates.
     let hash = 14695981039346656037n;
     const cell = lat.toFixed(3) + "," + lon.toFixed(3);
@@ -64,11 +69,17 @@ function localUSYesterday(provider, colorfulClouds, enabled) {
         Number.isSafeInteger(row[1]) && row[1] >= oldest && row[1] <= now + 120 &&
         Number.isInteger(row[2]) && row[2] >= 0 && row[2] <= 500;
     try {
-        let original = [];
-        const raw = $persistentStore.read(localAQIHistoryKey);
+        let original = [], cacheState = "空";
+        let raw;
+        try { raw = $persistentStore.read(localAQIHistoryKey); }
+        catch { return unknown("缓存读取异常"); }
         if (typeof raw === "string" && raw.length < 25000) {
-            try { const parsed = JSON.parse(raw); if (Array.isArray(parsed)) original = parsed; } catch {}
-        }
+            try {
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed)) { original = parsed; cacheState = original.length ? "已有记录" : "空"; }
+                else cacheState = "格式异常";
+            } catch { cacheState = "格式异常"; }
+        } else if (raw != null) cacheState = "格式异常或过大";
         const rows = new Map();
         const put = row => {
             const id = row[0] + ":" + Math.floor(row[1] / 3600);
@@ -77,13 +88,28 @@ function localUSYesterday(provider, colorfulClouds, enabled) {
         };
         for (const row of original) if (valid(row)) put(row);
         const prior = rows.get(point + ":" + (hour - 24));
+        const validRows = [...rows.values()];
+        const samePoint = validRows.filter(row => row[0] === point).length;
+        const targetHour = validRows.filter(row => Math.floor(row[1] / 3600) === hour - 24).length;
+        const counts = "缓存=" + cacheState + "；有效记录=" + validRows.length +
+            "；同点记录=" + samePoint + "；昨日同小时记录=" + targetHour +
+            "；观测小时=" + ((hour + 8) % 24) + "时";
         put([point, observed, provider.index]);
         const saved = JSON.stringify([...rows.values()].sort((a,b) => b[1] - a[1]).slice(0, 240));
-        if (saved !== raw) $persistentStore.write(saved, localAQIHistoryKey);
+        let writeState = "无需更新";
+        if (saved !== raw) {
+            try { writeState = $persistentStore.write(saved, localAQIHistoryKey) === true ? "成功" : "未确认成功"; }
+            catch { return unknown(counts + "；缓存写入异常"); }
+        }
+        const reason = prior ? "匹配成功" :
+            !validRows.length ? "无有效历史样本" :
+            !samePoint ? "无同点历史样本" :
+            !targetHour ? "无昨日同小时样本" : "昨日同小时样本与地点不匹配";
+        log(counts + "；写入=" + writeState + "；" + reason);
         if (!prior) return UNKNOWN;
         const priorCategory = AirQuality.CategoryIndex(prior[2], AirQuality.Config.Scales.EPA_NowCast.categories);
         return AirQuality.CompareCategoryIndexes(provider.categoryIndex, priorCategory);
-    } catch { return UNKNOWN; }
+    } catch { return unknown("历史比较处理异常"); }
 }
 
 async function injectLocalUSAQI(original, env, binary = false, settings) {
@@ -132,6 +158,7 @@ async function injectLocalUSAQI(original, env, binary = false, settings) {
         metadata.reportedTime = asUInt(time) ? time :
             asUInt(original?.metadata?.reportedTime) ? original.metadata.reportedTime : undefined;
     }
+    if (localReportedOnly) console.log("[WK3 昨日 AQI v1.2.6] 只有报告时间，没有独立观测时间；未写入历史");
     return {
         ...original, ...providerFields, metadata, pollutants,
         // An API report timestamp is not a measured observation timestamp.
